@@ -24,13 +24,16 @@ import java.util.TreeMap;
  */
 public final class EventController {
 
-    /** Config keys that {@code /xmas feature} may toggle. Mob features follow with the mobs. */
+    /** Config keys that {@code /xmas feature} may toggle (mob keys live in mobs.yml). */
     public static final Map<String, String> FEATURES = new TreeMap<>(Map.of(
             "biome", "biome.enabled",
             "snowstorm", "snowstorm.enabled",
             "decoration", "decoration.enabled",
             "gifts", "gifts.enabled",
-            "advent", "advent.enabled"));
+            "advent", "advent.enabled",
+            "wichtel", "wichtel.enabled",
+            "elves", "elves.enabled",
+            "snowmen", "snowmen.enabled"));
 
     private static final String SCHEDULE_STATE = "scheduleLastApplied";
 
@@ -118,6 +121,8 @@ public final class EventController {
         // Cleanup before stopFeatures() so the trackers are still populated
         lang.send(feedback, "command.off.cleanup");
         mod.gifts().cleanup();
+        mod.wichtel().cleanup();
+        mod.snowmen().cleanup();
         mod.objectSync().start();
         // Keep the database open - the restore needs it and closes it itself
         mod.stopFeatures(false);
@@ -249,7 +254,7 @@ public final class EventController {
 
     public boolean isFeatureEnabled(String feature) {
         String key = FEATURES.get(feature);
-        return key != null && mod.config().getBoolean(key, true);
+        return key != null && (isMobKey(key) ? mod.mobConfig() : mod.config()).getBoolean(key, true);
     }
 
     /**
@@ -260,8 +265,13 @@ public final class EventController {
     public boolean setFeatureEnabled(String feature, boolean enabled) throws IOException {
         String key = FEATURES.get(feature);
         if (key == null) return false;
-        if (!YamlConfig.setValue(mod.config().file(), key, String.valueOf(enabled))) return false;
+        YamlConfig file = isMobKey(key) ? mod.mobConfig() : mod.config();
+        if (!YamlConfig.setValue(file.file(), key, String.valueOf(enabled))) return false;
         mod.reloadAll();
         return true;
+    }
+
+    private static boolean isMobKey(String key) {
+        return key.startsWith("wichtel.") || key.startsWith("elves.") || key.startsWith("snowmen.");
     }
 }

@@ -150,6 +150,22 @@ public final class GiftManager {
         return tracked.size();
     }
 
+    /** Closest tracked gift within {@code maxDistance} blocks in the same world, or {@code null}. */
+    public BlockPos nearestGift(ServerLevel level, BlockPos from, double maxDistance) {
+        String world = Worlds.id(level);
+        BlockPos best = null;
+        double bestSq = maxDistance * maxDistance;
+        for (GiftPos gift : tracked.keySet()) {
+            if (!gift.world.equals(world)) continue;
+            double d = gift.pos.distSqr(from);
+            if (d <= bestSq) {
+                bestSq = d;
+                best = gift.pos;
+            }
+        }
+        return best;
+    }
+
     // --------------------------------------------------------------- spawning
 
     /**

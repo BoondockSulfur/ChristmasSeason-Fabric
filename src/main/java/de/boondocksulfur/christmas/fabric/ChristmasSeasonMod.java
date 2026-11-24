@@ -10,6 +10,14 @@ import de.boondocksulfur.christmas.fabric.data.StateFile;
 import de.boondocksulfur.christmas.fabric.gift.GiftManager;
 import de.boondocksulfur.christmas.fabric.gift.LootManager;
 import de.boondocksulfur.christmas.fabric.gift.StatsManager;
+import de.boondocksulfur.christmas.fabric.mob.EventMobs;
+import de.boondocksulfur.christmas.fabric.mob.SnowmanManager;
+import de.boondocksulfur.christmas.fabric.mob.WichtelManager;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
 import de.boondocksulfur.christmas.fabric.util.Worlds;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
 import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
@@ -56,6 +64,9 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final StatsManager stats = new StatsManager(this);
     private final GiftManager gifts = new GiftManager(this);
     private final LoadedObjectSync objectSync = new LoadedObjectSync(this);
+    private final WichtelManager wichtel = new WichtelManager(this);
+    private final SnowmanManager snowmen = new SnowmanManager(this);
+    private volatile YamlConfig mobConfig;
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
     /** Worlds are loaded and features may run. */
@@ -98,7 +109,31 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> {
             biomes.onPlayerQuit(handler.getPlayer().getUUID());
             gifts.onPlayerQuit(handler.getPlayer().getUUID());
+            wichtel.onPlayerQuit(handler.getPlayer().getUUID());
+            snowmen.onPlayerQuit(handler.getPlayer().getUUID());
         });
+        // Event mobs that load with their chunk are adopted or removed on the next tick
+        ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+            if (!started || !EventMobs.isEventMob(entity)) return;
+            scheduler.runSync(() -> {
+                if (entity.isAlive() && level.getEntity(entity.getUUID()) == entity) objectSync.syncEntity(level, entity);
+            });
+        });
+        ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
+            wichtel.onUnload(entity);
+            snowmen.onUnload(entity);
+        });
+        ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
+            wichtel.onDeath(entity);
+            // Drops of a dying player are safe from Wichtel for a while
+            if (entity instanceof ServerPlayer player && !player.getInventory().isEmpty()) {
+                wichtel.recordDeath(player.level(), player.position());
+            }
+            return true;
+        });
+        // Players can neither hand items to elves nor take carried loot
+        UseEntityCallback.EVENT.register((player, level, hand, entity, hit) ->
+                EventMobs.isElf(entity) ? InteractionResult.FAIL : InteractionResult.PASS);
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, blockState, blockEntity) -> {
             if (level instanceof ServerLevel serverLevel) biomes.requestSurfaceRecheck(serverLevel, pos);
         });
@@ -136,6 +171,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         events.stopSchedule();
         storms.stop();
         objectSync.cancel();
+        wichtel.stop();
+        snowmen.stop();
         gifts.shutdown();
         stats.saveIfDirty();
         // Close the database first so the emergency copy is complete
@@ -153,6 +190,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         storms.start();
         biomes.start();
         gifts.start();
+        wichtel.start();
+        snowmen.start();
         // Objects that survived a restart or reload get their tracking and lifetime back
         objectSync.start();
     }
@@ -166,6 +205,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         storms.stop();
         biomes.stop(closeDatabase);
         gifts.stop();
+        wichtel.stop();
+        snowmen.stop();
     }
 
     /** Warns about an active event without database, a corrupt database or an unfinished restore. */
@@ -233,7 +274,15 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         if (!loaded.addedKeys().isEmpty()) {
             LOGGER.info("Added new config keys: {}", String.join(", ", loaded.addedKeys()));
         }
+        YamlConfig mobs = YamlConfig.load(dataFolder.resolve("mobs.yml"), "mobs.yml");
+        if (mobs.error() != null && mobConfig != null) {
+            throw new IOException("mobs.yml: " + mobs.error());
+        }
+        if (!mobs.addedKeys().isEmpty()) {
+            LOGGER.info("Added new mobs.yml keys: {}", String.join(", ", mobs.addedKeys()));
+        }
         config = loaded;
+        mobConfig = mobs;
         lang.load(dataFolder, loaded.getString("language", "en"));
         loot.reload();
         if (started) {
@@ -317,6 +366,18 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public LoadedObjectSync objectSync() {
         return objectSync;
+    }
+
+    public YamlConfig mobConfig() {
+        return mobConfig;
+    }
+
+    public WichtelManager wichtel() {
+        return wichtel;
+    }
+
+    public SnowmanManager snowmen() {
+        return snowmen;
     }
 
     public StateFile state() {

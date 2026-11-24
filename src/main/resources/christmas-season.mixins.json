@@ -3,11 +3,16 @@
   "package": "de.boondocksulfur.christmas.fabric.mixin",
   "compatibilityLevel": "JAVA_25",
   "server": [
+    "AllayMixin",
     "BlockItemMixin",
     "ChestBlockEntityMixin",
     "DedicatedServerMixin",
     "HopperBlockEntityMixin",
-    "ServerExplosionMixin"
+    "ItemEntityAccessor",
+    "ItemFrameAccessor",
+    "MobMixin",
+    "ServerExplosionMixin",
+    "SnowGolemMixin"
   ],
   "injectors": {
     "defaultRequire": 1

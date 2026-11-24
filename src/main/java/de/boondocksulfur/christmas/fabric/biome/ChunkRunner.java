@@ -71,6 +71,23 @@ public final class ChunkRunner {
     public static void register() {
     }
 
+    /** Runs {@code action} once the chunk is loaded (right away if it already is). */
+    public static void whenLoaded(TaskScheduler scheduler, ServerLevel level, int chunkX, int chunkZ, Runnable action) {
+        if (level.getChunkSource().getChunkNow(chunkX, chunkZ) != null) {
+            action.run();
+            return;
+        }
+        ChunkPos pos = new ChunkPos(chunkX, chunkZ);
+        level.getChunkSource().addTicketAndLoadWithRadius(LOAD_TICKET, pos, 0)
+                .whenComplete((ignored, error) -> scheduler.runSync(() -> {
+                    try {
+                        action.run();
+                    } finally {
+                        level.getChunkSource().removeTicketWithRadius(LOAD_TICKET, pos, 0);
+                    }
+                }));
+    }
+
     /** Starts a run; must be called on the server thread. */
     public static ChunkRunner start(TaskScheduler scheduler, Iterator<Job> jobs, int total, int perTick,
                                     boolean onlyGenerated, Listener listener) {
