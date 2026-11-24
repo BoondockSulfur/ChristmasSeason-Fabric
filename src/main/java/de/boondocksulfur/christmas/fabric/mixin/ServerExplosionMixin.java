@@ -1,6 +1,7 @@
 package de.boondocksulfur.christmas.fabric.mixin;
 
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
+import de.boondocksulfur.christmas.fabric.gift.GiftManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ServerExplosion;
@@ -13,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.List;
 
-/** Lets the biome manager re-check chunks where an explosion opened a cave biome to the sky. */
+/** Protects gift chests from explosions and lets the biome manager re-check opened cave biomes. */
 @Mixin(ServerExplosion.class)
 public abstract class ServerExplosionMixin {
 
@@ -25,6 +26,10 @@ public abstract class ServerExplosionMixin {
     private void christmasSeason$beforeBlocks(List<BlockPos> positions, CallbackInfo ci) {
         ChristmasSeasonMod mod = ChristmasSeasonMod.get();
         if (mod == null || positions.isEmpty()) return;
+        // Explosions do not destroy gift chests (gifts.protectChests)
+        if (mod.config().getBoolean("gifts.protectChests", true)) {
+            positions.removeIf(pos -> GiftManager.isGiftChest(level.getBlockEntity(pos)));
+        }
         for (BlockPos pos : positions) mod.biomes().requestSurfaceRecheck(level, pos);
     }
 }

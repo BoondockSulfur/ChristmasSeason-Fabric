@@ -62,6 +62,10 @@ public final class XmasCommand {
                         .executes(ctx -> debug(ctx, mod, false))
                         .then(Commands.literal("verbose").executes(ctx -> debug(ctx, mod, true))))
                 .then(storm(mod))
+                .then(Commands.literal("stats")
+                        .executes(ctx -> stats(ctx, mod, null))
+                        .then(Commands.argument("player", StringArgumentType.word())
+                                .executes(ctx -> stats(ctx, mod, StringArgumentType.getString(ctx, "player")))))
                 .then(biome(mod, backupIds))
                 .then(backup(mod, backupIds))
                 .then(Commands.literal("feature")
@@ -70,6 +74,14 @@ public final class XmasCommand {
                                 .executes(ctx -> featureStatus(ctx, mod))
                                 .then(Commands.literal("on").executes(ctx -> featureSet(ctx, mod, true)))
                                 .then(Commands.literal("off").executes(ctx -> featureSet(ctx, mod, false))))));
+
+        dispatcher.register(Commands.literal("xmasgift")
+                .requires(Perms.require(Perms.ADMIN))
+                .executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayer();
+                    if (player == null) return send(ctx, mod, "command.players-only");
+                    return send(ctx, mod, mod.gifts().spawnGift(player.level(), player.blockPosition()) ? "gift.spawned" : "gift.spawn-failed");
+                }));
     }
 
     private static int send(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod, String key, Object... args) {
@@ -94,6 +106,7 @@ public final class XmasCommand {
         boolean storm = mod.storms().isStorming();
         lang.send(source, "command.status.message", mod.isActive() ? on : off, storm ? on : off);
         lang.send(source, "command.status.worlds", String.join(", ", Worlds.snowWorldEntries(mod.config())));
+        lang.send(source, "command.status.objects", mod.gifts().getTrackedCount(), 0, 0, 0);
         int chunks = mod.biomes().getSnapshotChunkCount();
         if (chunks >= 0) lang.send(source, "command.status.snapshot", chunks);
         if (mod.biomes().isRestoring()) lang.send(source, "command.status.restoring", mod.biomes().getRestoreProgress());
@@ -101,7 +114,32 @@ public final class XmasCommand {
         if (mod.config().getBoolean("schedule.enabled", false)) {
             lang.send(source, "command.status.schedule", mod.events().daysUntilStart(), mod.events().daysLeft());
         }
+        lang.send(source, "command.status.gifts-opened", mod.stats().getTotalGiftsOpened());
         return 1;
+    }
+
+    private static int stats(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod, String playerName) {
+        var stats = mod.stats();
+        send(ctx, mod, "command.stats.header", stats.getTotalGiftsOpened());
+        int rank = 1;
+        for (Map.Entry<String, Integer> entry : stats.getTop(10)) {
+            send(ctx, mod, "command.stats.entry", rank++, entry.getKey(), entry.getValue());
+        }
+        java.util.UUID target;
+        String name;
+        if (playerName != null) {
+            ServerPlayer online = ctx.getSource().getServer().getPlayerList().getPlayerByName(playerName);
+            target = online != null ? online.getUUID() : stats.findByName(playerName);
+            if (target == null) return send(ctx, mod, "command.stats.unknown-player", playerName);
+            name = online != null ? online.getPlainTextName() : stats.nameOf(target);
+        } else {
+            ServerPlayer self = ctx.getSource().getPlayer();
+            if (self == null) return 1;
+            target = self.getUUID();
+            name = self.getPlainTextName();
+        }
+        // Advent doors follow with the advent calendar
+        return send(ctx, mod, "command.stats.player", name, stats.getGiftsOpened(target), 0);
     }
 
     private static int reload(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod) {

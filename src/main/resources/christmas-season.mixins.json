@@ -4,7 +4,9 @@
   "compatibilityLevel": "JAVA_25",
   "server": [
     "BlockItemMixin",
+    "ChestBlockEntityMixin",
     "DedicatedServerMixin",
+    "HopperBlockEntityMixin",
     "ServerExplosionMixin"
   ],
   "injectors": {

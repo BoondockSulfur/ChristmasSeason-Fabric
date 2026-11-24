@@ -109,11 +109,16 @@ public final class EventController {
         int perTick = Math.max(1, mod.config().getInt("biome.restore.perTick", 4));
         if (!mod.isActive()) {
             lang.send(feedback, "command.off.already-inactive");
+            mod.objectSync().start();
             biomes.restoreAll(perTick, null, true);
             return true;
         }
         mod.setActive(false);
         boolean managesWeather = mod.storms().managesWeather();
+        // Cleanup before stopFeatures() so the trackers are still populated
+        lang.send(feedback, "command.off.cleanup");
+        mod.gifts().cleanup();
+        mod.objectSync().start();
         // Keep the database open - the restore needs it and closes it itself
         mod.stopFeatures(false);
         if (managesWeather) mod.storms().clearAfterEvent();

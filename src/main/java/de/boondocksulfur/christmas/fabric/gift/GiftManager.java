@@ -1,0 +1,343 @@
+package de.boondocksulfur.christmas.fabric.gift;
+
+import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
+import de.boondocksulfur.christmas.fabric.config.ConfigSection;
+import de.boondocksulfur.christmas.fabric.data.Markers;
+import de.boondocksulfur.christmas.fabric.util.LanguageManager;
+import de.boondocksulfur.christmas.fabric.util.SpawnUtil;
+import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
+import de.boondocksulfur.christmas.fabric.util.Worlds;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.item.ItemStack;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * Spawns gift chests near players and removes them after their lifetime.
+ *
+ * <p>Every gift chest carries a marker with its expiry time, so the mod recognises its own
+ * chests after a restart (adoption) and never deletes a player's chest that happens to stand
+ * at a tracked position.
+ */
+public final class GiftManager {
+
+    public static final String MARK_GIFT = "gift-chest";
+    private static final String MARK_OPENED = "gift-opened";
+    private static final String MARK_EXPIRES = "gift-expires";
+
+    private final ChristmasSeasonMod mod;
+    private final LanguageManager lang;
+    private final TaskScheduler scheduler;
+
+    private record GiftPos(String world, BlockPos pos) {
+    }
+
+    /** Live gift chests and their expiry (epoch millis). */
+    private final Map<GiftPos, Long> tracked = new HashMap<>();
+    /** Next spawn attempt per player (server tick). */
+    private final Map<UUID, Long> nextSpawn = new HashMap<>();
+    private TaskScheduler.Task spawnTask, sweepTask;
+    private long lastBroadcast;
+
+    public GiftManager(ChristmasSeasonMod mod) {
+        this.mod = mod;
+        this.lang = mod.lang();
+        this.scheduler = mod.scheduler();
+    }
+
+    private ConfigSection config() {
+        return mod.config();
+    }
+
+    // -------------------------------------------------------------- lifecycle
+
+    /** Starts the lifetime sweep; runs for the whole server session. */
+    public void startSweep() {
+        if (sweepTask == null) sweepTask = scheduler.runTimer(20L, 20L, this::sweepExpired);
+    }
+
+    public void shutdown() {
+        stop();
+        if (sweepTask != null) {
+            sweepTask.cancel();
+            sweepTask = null;
+        }
+        tracked.clear();
+    }
+
+    /** Starts spawning (event active). */
+    public void start() {
+        stop();
+        if (!config().getBoolean("gifts.enabled", true)) return;
+        spawnTask = scheduler.runTimer(20L, 20L, this::spawnTick);
+    }
+
+    /**
+     * Stops spawning. Existing chests and their lifetime are kept, so {@code /xmas reload}
+     * does not orphan them.
+     */
+    public void stop() {
+        if (spawnTask != null) {
+            spawnTask.cancel();
+            spawnTask = null;
+        }
+        nextSpawn.clear();
+    }
+
+    public void onPlayerQuit(UUID player) {
+        nextSpawn.remove(player);
+    }
+
+    /** Every second: players whose interval elapsed roll for a gift (first roll 4 s after joining). */
+    private void spawnTick() {
+        MinecraftServer server = mod.server();
+        if (server == null) return;
+        long now = scheduler.currentTick();
+        long interval = Math.max(5, config().getInt("gifts.globalIntervalSeconds", 160)) * 20L;
+        double chance = config().getDouble("gifts.chancePerInterval", 1.0);
+        for (ServerLevel level : Worlds.snowWorlds(server, config())) {
+            for (ServerPlayer player : level.players()) {
+                long next = nextSpawn.computeIfAbsent(player.getUUID(), k -> now + 80L);
+                if (now < next) continue;
+                nextSpawn.put(player.getUUID(), now + interval);
+                if (ThreadLocalRandom.current().nextDouble() <= chance) spawnNear(player, level);
+            }
+        }
+    }
+
+    private void spawnNear(ServerPlayer player, ServerLevel level) {
+        int maxPerWorld = config().getInt("gifts.maxPerWorld", 40);
+        if (maxPerWorld > 0 && countIn(level) >= maxPerWorld) return;
+        BlockPos pos = SpawnUtil.findSafeSpawn(level, player.blockPosition(), 8, 5, false);
+        if (pos == null) {
+            mod.debug("No safe gift spot near " + player.getPlainTextName());
+            return;
+        }
+        spawnGift(level, pos);
+    }
+
+    private long countIn(ServerLevel level) {
+        String world = Worlds.id(level);
+        return tracked.keySet().stream().filter(g -> g.world.equals(world)).count();
+    }
+
+    public int getTrackedCount() {
+        return tracked.size();
+    }
+
+    // --------------------------------------------------------------- spawning
+
+    /**
+     * Places a gift chest at {@code pos}.
+     *
+     * @return {@code false} if a chest stands next to it (never merge with a player's chest)
+     */
+    public boolean spawnGift(ServerLevel level, BlockPos pos) {
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            BlockState neighbour = level.getBlockState(pos.relative(dir));
+            if (neighbour.is(Blocks.CHEST) || neighbour.is(Blocks.TRAPPED_CHEST)) {
+                mod.debug("Gift spawn skipped: chest next to " + pos.toShortString());
+                return false;
+            }
+        }
+        level.setBlock(pos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
+
+        chest.applyComponents(DataComponentMap.builder().set(DataComponents.CUSTOM_NAME, lang.get("entity.gift-chest")).build(),
+                DataComponentPatch.EMPTY);
+        long expires = System.currentTimeMillis() + Math.max(10, config().getInt("gifts.lifetimeSeconds", 300)) * 1000L;
+        Markers.set(chest, MARK_GIFT, "1");
+        Markers.set(chest, MARK_EXPIRES, Long.toString(expires));
+        fill(chest);
+        chest.setChanged();
+        tracked.put(new GiftPos(Worlds.id(level), pos.immutable()), expires);
+
+        if (config().getBoolean("gifts.broadcastOnSpawn", true) && claimBroadcastSlot()) {
+            level.getServer().getPlayerList().broadcastSystemMessage(lang.get("broadcast.gift-spawned",
+                    Worlds.id(level), pos.getX(), pos.getY(), pos.getZ()), false);
+        }
+        playSound(level, pos, config().getString("gifts.effects.spawnSound", "block.bell.use"), 1.0f);
+        if (config().getBoolean("gifts.effects.spawnParticles", true)) {
+            level.sendParticles(ParticleTypes.SNOWFLAKE, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5, 25, 0.4, 0.4, 0.4, 0.01);
+        }
+        return true;
+    }
+
+    private boolean claimBroadcastSlot() {
+        long now = System.currentTimeMillis();
+        long minInterval = config().getLong("gifts.broadcastMinIntervalSeconds", 10) * 1000L;
+        if (now - lastBroadcast < minInterval) return false;
+        lastBroadcast = now;
+        return true;
+    }
+
+    /** Fills the chest from the three loot tables ({@code gifts.contents.*}). */
+    private void fill(ChestBlockEntity chest) {
+        LootManager loot = mod.loot();
+        List<LootManager.LootEntry> common = loot.getList("gifts.lootTables.common");
+        List<LootManager.LootEntry> extra = loot.getList("gifts.lootTables.extra");
+        List<LootManager.LootEntry> rare = loot.getList("gifts.lootTables.rare");
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+
+        int base = LootManager.randomInRange(config().getString("gifts.contents.commonItems", null), 4, 7);
+        for (int i = 0; i < base; i++) add(chest, loot, common);
+        int deco = LootManager.randomInRange(config().getString("gifts.contents.extraItems", null), 1, 3);
+        for (int i = 0; i < deco; i++) add(chest, loot, extra);
+        int rares = 0;
+        if (!rare.isEmpty()) {
+            if (random.nextDouble() < config().getDouble("gifts.contents.rareChance", 0.6)) rares = 1;
+            if (random.nextDouble() < config().getDouble("gifts.contents.secondRareChance", 0.25)) rares = 2;
+        }
+        for (int i = 0; i < rares; i++) add(chest, loot, rare);
+    }
+
+    private static void add(ChestBlockEntity chest, LootManager loot, List<LootManager.LootEntry> list) {
+        LootManager.LootEntry entry = loot.pick(list);
+        if (entry == null) return;
+        ItemStack stack = loot.build(entry);
+        if (stack != null) LootManager.addToContainer(chest, stack);
+    }
+
+    /** Plays a sound by key ({@code block.bell.use}); empty or {@code none} plays nothing. */
+    public void playSound(ServerLevel level, BlockPos pos, String key, float pitch) {
+        if (key == null || key.isBlank() || key.equalsIgnoreCase("none")) return;
+        String k = key.trim().toLowerCase(Locale.ROOT);
+        Identifier id = Identifier.tryParse(k.contains(":") ? k : "minecraft:" + k);
+        SoundEvent sound = id != null ? BuiltInRegistries.SOUND_EVENT.getOptional(id).orElse(null) : null;
+        if (sound == null) {
+            lang.logWarning("log.config.unknown-sound", key);
+            return;
+        }
+        level.playSound(null, pos, sound, SoundSource.BLOCKS, 1.0f, pitch);
+    }
+
+    // --------------------------------------------------------------- opening
+
+    public static boolean isGiftChest(BlockEntity blockEntity) {
+        return blockEntity instanceof ChestBlockEntity && Markers.has(blockEntity, MARK_GIFT);
+    }
+
+    /** First player to open a gift chest: statistics, effects, message. */
+    public void onOpen(ServerPlayer player, ChestBlockEntity chest) {
+        if (!isGiftChest(chest) || Markers.has(chest, MARK_OPENED)) return;
+        Markers.set(chest, MARK_OPENED, "1");
+        chest.setChanged();
+        mod.stats().incrementGiftsOpened(player.getUUID(), player.getPlainTextName());
+
+        ServerLevel level = player.level();
+        BlockPos pos = chest.getBlockPos();
+        playSound(level, pos, config().getString("gifts.effects.openSound", "entity.player.levelup"), 1.3f);
+        if (config().getBoolean("gifts.effects.openParticles", true)) {
+            level.sendParticles(ParticleTypes.HAPPY_VILLAGER, pos.getX() + 0.5, pos.getY() + 1.2, pos.getZ() + 0.5, 20, 0.4, 0.4, 0.4, 0.0);
+        }
+        if (config().getBoolean("gifts.broadcastOnOpen", false)) {
+            level.getServer().getPlayerList().broadcastSystemMessage(lang.get("broadcast.gift-opened",
+                    player.getPlainTextName(), pos.getX(), pos.getY(), pos.getZ()), false);
+        } else {
+            player.sendSystemMessage(lang.get("gift.opened", mod.stats().getGiftsOpened(player.getUUID())));
+        }
+    }
+
+    // --------------------------------------------------------------- tracking
+
+    /** Removes expired gifts; a chest whose chunk is unloaded is removed when it loads again. */
+    private void sweepExpired() {
+        MinecraftServer server = mod.server();
+        if (server == null || tracked.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        Iterator<Map.Entry<GiftPos, Long>> it = tracked.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<GiftPos, Long> entry = it.next();
+            if (entry.getValue() > now) continue;
+            it.remove();
+            ServerLevel level = Worlds.find(server, entry.getKey().world);
+            BlockPos pos = entry.getKey().pos;
+            if (level != null && level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null) {
+                removeIfGift(level, pos);
+            }
+        }
+    }
+
+    private void removeIfGift(ServerLevel level, BlockPos pos) {
+        if (isGiftChest(level.getBlockEntity(pos))) {
+            // Contents vanish with the chest instead of spilling on the ground
+            if (level.getBlockEntity(pos) instanceof ChestBlockEntity chest) chest.clearContent();
+            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+    }
+
+    /**
+     * Brings the gift chests of a loaded chunk in line with the event state: tracked (with their
+     * remaining lifetime) while it is active, removed otherwise or once expired.
+     */
+    public void syncChunk(ServerLevel level, LevelChunk chunk, boolean active) {
+        List<BlockPos> gifts = new ArrayList<>();
+        for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
+            if (isGiftChest(e.getValue())) gifts.add(e.getKey().immutable());
+        }
+        long now = System.currentTimeMillis();
+        String world = Worlds.id(level);
+        for (BlockPos pos : gifts) {
+            GiftPos key = new GiftPos(world, pos);
+            long expires = parseExpiry(chunk.getBlockEntity(pos));
+            if (!active || expires <= now) {
+                tracked.remove(key);
+                removeIfGift(level, pos);
+                mod.debug("Removed gift chest at " + pos.toShortString());
+            } else if (!tracked.containsKey(key)) {
+                tracked.put(key, expires);
+                mod.debug("Adopted gift chest at " + pos.toShortString());
+            }
+        }
+    }
+
+    private long parseExpiry(BlockEntity blockEntity) {
+        try {
+            return Long.parseLong(Markers.get(blockEntity, MARK_EXPIRES));
+        } catch (NumberFormatException | NullPointerException e) {
+            return 0L;
+        }
+    }
+
+    /** Removes all tracked gift chests in loaded chunks ({@code /xmas off}); the others go when their chunk loads. */
+    public void cleanup() {
+        MinecraftServer server = mod.server();
+        int removed = 0;
+        if (server != null) {
+            for (GiftPos gift : tracked.keySet()) {
+                ServerLevel level = Worlds.find(server, gift.world);
+                if (level != null && level.getChunkSource().getChunkNow(gift.pos.getX() >> 4, gift.pos.getZ() >> 4) != null) {
+                    removeIfGift(level, gift.pos);
+                }
+                removed++;
+            }
+        }
+        tracked.clear();
+        lang.logInfo("log.cleanup.gifts", removed);
+    }
+}

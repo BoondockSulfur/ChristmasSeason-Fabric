@@ -7,6 +7,9 @@ import de.boondocksulfur.christmas.fabric.cmd.XmasCommand;
 import de.boondocksulfur.christmas.fabric.config.YamlConfig;
 import de.boondocksulfur.christmas.fabric.data.Markers;
 import de.boondocksulfur.christmas.fabric.data.StateFile;
+import de.boondocksulfur.christmas.fabric.gift.GiftManager;
+import de.boondocksulfur.christmas.fabric.gift.LootManager;
+import de.boondocksulfur.christmas.fabric.gift.StatsManager;
 import de.boondocksulfur.christmas.fabric.util.Worlds;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
 import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
@@ -49,6 +52,10 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final SnapshotBackup backups = new SnapshotBackup(this);
     private final BiomeCompare compare = new BiomeCompare(this);
     private final SnowstormManager storms = new SnowstormManager(this);
+    private final LootManager loot = new LootManager(this);
+    private final StatsManager stats = new StatsManager(this);
+    private final GiftManager gifts = new GiftManager(this);
+    private final LoadedObjectSync objectSync = new LoadedObjectSync(this);
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
     /** Worlds are loaded and features may run. */
@@ -70,14 +77,28 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStopping);
         ServerTickEvents.END_SERVER_TICK.register(scheduler::tick);
 
-        ServerChunkEvents.CHUNK_LOAD.register((level, chunk, generated) -> biomes.onChunkLoad(level, chunk));
+        ServerChunkEvents.CHUNK_LOAD.register((level, chunk, generated) -> {
+            biomes.onChunkLoad(level, chunk);
+            // A freshly generated chunk cannot contain event objects. The chunk is not accessible
+            // through the level while this event runs, so it is synced on the next tick.
+            if (!generated && started) {
+                int x = chunk.getPos().x(), z = chunk.getPos().z();
+                scheduler.runSync(() -> {
+                    var loaded = level.getChunkSource().getChunkNow(x, z);
+                    if (loaded != null) objectSync.syncChunk(level, loaded);
+                });
+            }
+        });
         // A cached chunk that becomes accessible again fires no load event
         ServerChunkEvents.FULL_CHUNK_STATUS_CHANGE.register((level, chunk, oldStatus, newStatus) -> {
             if (oldStatus == FullChunkStatus.INACCESSIBLE && newStatus != FullChunkStatus.INACCESSIBLE) {
                 biomes.onChunkLoad(level, chunk);
             }
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> biomes.onPlayerQuit(handler.getPlayer().getUUID()));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> {
+            biomes.onPlayerQuit(handler.getPlayer().getUUID());
+            gifts.onPlayerQuit(handler.getPlayer().getUUID());
+        });
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, blockState, blockEntity) -> {
             if (level instanceof ServerLevel serverLevel) biomes.requestSurfaceRecheck(serverLevel, pos);
         });
@@ -87,6 +108,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         this.server = server;
         scheduler.start();
         state.load();
+        stats.load();
         try {
             reloadAll();
         } catch (IOException e) {
@@ -100,7 +122,10 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         }
         performStartupChecks();
         started = true;
+        gifts.startSweep();
+        scheduler.runTimer(20L * 60, 20L * 60, () -> scheduler.runAsync(stats::saveIfDirty));
         if (isActive()) startFeatures();
+        else objectSync.start();
         events.startSchedule();
         LOGGER.info("ChristmasSeason {} ready", version());
     }
@@ -110,6 +135,9 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         boolean wasActive = isActive();
         events.stopSchedule();
         storms.stop();
+        objectSync.cancel();
+        gifts.shutdown();
+        stats.saveIfDirty();
         // Close the database first so the emergency copy is complete
         biomes.shutdown();
         if (wasActive && config.getBoolean("biome.enableSnapshot", true)) {
@@ -124,6 +152,9 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     public void startFeatures() {
         storms.start();
         biomes.start();
+        gifts.start();
+        // Objects that survived a restart or reload get their tracking and lifetime back
+        objectSync.start();
     }
 
     /**
@@ -134,6 +165,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     public void stopFeatures(boolean closeDatabase) {
         storms.stop();
         biomes.stop(closeDatabase);
+        gifts.stop();
     }
 
     /** Warns about an active event without database, a corrupt database or an unfinished restore. */
@@ -203,6 +235,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         }
         config = loaded;
         lang.load(dataFolder, loaded.getString("language", "en"));
+        loot.reload();
         if (started) {
             stopFeatures(true);
             if (isActive()) startFeatures();
@@ -268,6 +301,22 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public SnowstormManager storms() {
         return storms;
+    }
+
+    public LootManager loot() {
+        return loot;
+    }
+
+    public StatsManager stats() {
+        return stats;
+    }
+
+    public GiftManager gifts() {
+        return gifts;
+    }
+
+    public LoadedObjectSync objectSync() {
+        return objectSync;
     }
 
     public StateFile state() {
