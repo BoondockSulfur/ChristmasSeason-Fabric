@@ -1,0 +1,212 @@
+# ChristmasSeason configuration
+# Primary snow world (kept for compatibility) ...
+snowWorld: "world"
+# ... plus any number of additional snow worlds
+snowWorlds: []
+# Language: en, de, fr, es, pt_BR, pl, ru, nl, it
+# (console messages stay English in all languages except en/de; missing keys fall back to English)
+language: "en"
+
+# Automatic activation by date (month-day, year-spanning windows are fine).
+# The schedule only acts on transitions, so a manual /xmas off during the window
+# stays off until the next server start or the next transition.
+schedule:
+  enabled: false
+  start: "12-01"
+  end: "01-06"
+  timezone: ""              # e.g. Europe/Berlin; empty = server time zone (also used by the advent calendar)
+  checkIntervalMinutes: 5
+  autoDeactivate: true
+
+announcements:
+  onActivate: true          # broadcast when the event starts
+  onDeactivate: true
+
+biome:
+  enabled: true
+  # Winter biome applied around players. Vanilla names or namespaced keys
+  # (e.g. "terralith:alpine_grove") are accepted.
+  target: "SNOWY_PLAINS"
+  # Only surface biomes between these Y levels are changed and restored (caves stay untouched).
+  # Applies to newly converted chunks; existing snapshots keep the range they were taken with.
+  changeMinY: 50
+  changeMaxY: 200
+  verticalStep: 4           # Y distance between stored layers; 4 = every biome cell (recommended)
+
+  # SQLite snapshot of the original biomes (config/christmas-season/biome-snapshot.db).
+  # false = no automatic restore on /xmas off!
+  enableSnapshot: true
+
+  playerBubble:
+    enabled: true
+    radiusChunks: 2         # radius in chunks (2 = 5x5 = 25 chunks around each player)
+    refreshClient: true     # resend chunks so clients see the new biome immediately
+    tickIntervalTicks: 10   # how often chunks around players are collected (10 = every 0.5 seconds)
+    perTickBudget: 8        # max chunks per interval, spread over its ticks (8 every 10 ticks = 16 chunks/s, about 1-2 ms per tick)
+    # Raise the budget while the server has headroom.
+    # It climbs one step every 2 seconds while the average tick time stays below 75% of
+    # targetMspt and drops back to perTickBudget as soon as it is exceeded.
+    adaptiveBudget:
+      enabled: false
+      targetMspt: 30        # average milliseconds per tick (50 = 20 TPS limit)
+      maxMultiplier: 3      # highest budget = perTickBudget x maxMultiplier
+
+  # Leave these areas untouched by the biome bubble (lobbies, build areas, ...)
+  exclude:
+    areas: []               # - {world: world, x1: -100, z1: -100, x2: 100, z2: 100}
+    worldGuardRegions: []   # - spawn   or   - world:spawn
+    griefPreventionClaims: false
+
+  # Put snow layers on the surface and freeze still water immediately when a chunk is
+  # converted (otherwise snow only accumulates slowly during the storm)
+  instantSnow:
+    enabled: false
+    coverage: 0.8           # share of surface blocks that get a snow layer
+    freezeWater: true
+
+  # /xmas biome convert-all: default radius in chunks around the world spawn
+  convertAll:
+    radiusChunks: 64
+    perTick: 2              # chunks converted per tick (2 = 40 chunks/s)
+
+  restore:
+    perTick: 4              # chunks per tick during /xmas off (also the concurrency of compare/fix-diff)
+    # Snow layers and plain ice that formed in the winter biome are removed on restore
+    # where the original biome is not naturally snowy/icy. This also affects blocks
+    # players placed in that area - disable if that is a problem on your server.
+    removeSnowLayers: true
+    removeIce: true
+
+snowstorm:
+  enabled: true
+  forceWeatherTicks: 200
+  mode: auto                # auto = alternate on/off phases, manual = always on, none = weather untouched
+  auto:
+    onSeconds: 150
+    offSeconds: 45
+
+decoration:
+  enabled: true
+  intervalSeconds: 35
+  spawnChance: 0.35
+  lifetimeSeconds: 180
+  glow: true
+  pickupDelayTicks: 0
+  drops:
+    - RED_CANDLE:2
+    - GREEN_CANDLE:2
+    - SWEET_BERRIES:6
+    - COOKIE:5
+    - SNOWBALL:12
+    - SPRUCE_SAPLING:1
+
+gifts:
+  enabled: true
+  globalIntervalSeconds: 160
+  chancePerInterval: 0.35
+  lifetimeSeconds: 300
+  maxPerWorld: 40           # gift chests per world at the same time, 0 = no limit
+  broadcastOnSpawn: true
+  broadcastMinIntervalSeconds: 10  # at most one spawn announcement in this time, 0 = no limit
+  broadcastOnOpen: false    # announce who opened a gift first
+  protectChests: true       # protect gift chests from hoppers and explosions
+  effects:
+    spawnSound: "block.bell.use"        # sound key, empty = none
+    spawnParticles: true
+    openSound: "entity.player.levelup"
+    openParticles: true
+  contents:
+    commonItems: "4-7"      # number of picks from the common table
+    extraItems: "1-3"
+    rareChance: 0.6         # chance for one rare item
+    secondRareChance: 0.25  # chance for a second rare item
+  # Loot entries: "MATERIAL:amount" or the extended form
+  #   - material: DIAMOND_SWORD
+  #     amount: 1            # or "1-3"
+  #     weight: 2            # relative pick chance (default 1)
+  #     name: "&bIcicle"
+  #     lore: ["&7Found under the tree"]
+  #     enchantments: {sharpness: 2}
+  #     glow: true
+  lootTables:
+    common:
+      - COOKIE:8
+      - SWEET_BERRIES:12
+      - PUMPKIN_PIE:4
+      - CAKE:1
+      - COCOA_BEANS:16
+      - BREAD:4
+      - COOKED_BEEF:4
+      - APPLE:6
+      - SNOWBALL:16
+      - PACKED_ICE:4
+    extra:
+      - SPRUCE_LEAVES:32
+      - SPRUCE_SAPLING:4
+      - RED_WOOL:16
+      - GREEN_WOOL:16
+      - RED_CARPET:12
+      - GREEN_CARPET:12
+      - CANDLE:6
+    rare:
+      - DIAMOND:1
+      - EMERALD:4
+      - GOLDEN_APPLE:2
+      - ENCHANTED_GOLDEN_APPLE:1
+      - NETHERITE_SCRAP:1
+      - NAME_TAG:1
+
+# Wichtel, elves and snowmen are configured in mobs.yml
+
+# Region protection (WorldGuard & GriefPrevention, soft dependencies)
+regionIntegration:
+  enabled: true
+  worldGuard:
+    allowInProtected: false   # true = allow spawns inside WorldGuard regions
+  griefPrevention:
+    allowInClaims: false      # true = allow spawns inside claims
+    allowInAdminClaims: false # true = allow spawns inside admin claims
+
+# Advent calendar: /advent opens today's door once per player and day
+advent:
+  enabled: true
+  month: 12
+  firstDay: 1
+  lastDay: 24
+  allowCatchUp: false       # true = missed doors can be opened later (/advent <day>)
+  requireActive: false      # true = only while the event is active
+  broadcastClaims: false
+  sound: "entity.player.levelup"
+  particles: true
+  default:
+    items:                  # given every day (loot entry format, see gifts)
+      - COOKIE:4
+    randomPool:             # one weighted pick per day
+      - material: DIAMOND
+        amount: 1
+        weight: 1
+      - material: EMERALD
+        amount: "2-4"
+        weight: 3
+      - material: GOLDEN_APPLE
+        amount: 1
+        weight: 2
+      - material: SNOWBALL
+        amount: 16
+        weight: 4
+    commands: []            # console commands, %player% and %day% are replaced
+  # Per-day overrides (replace the defaults for that day)
+  days:
+    "24":
+      items:
+        - material: ENCHANTED_GOLDEN_APPLE
+          amount: 1
+          name: "&6Christmas Apple"
+          lore: ["&7Merry Christmas!"]
+      randomPool: []
+      commands: []
+
+# Update checker (Modrinth) - one request on startup, then on demand
+updateChecker:
+  enabled: true
+  notifyOps: true             # tell operators about updates when they join

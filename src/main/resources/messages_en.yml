@@ -1,0 +1,412 @@
+# ========================================
+# ChristmasSeason - English messages
+# Colour codes use '&'. Keys under 'log.' are console only (colours are stripped).
+# ========================================
+
+no-permission: "&cNo permission."
+
+# Commands - /xmas
+command:
+  usage: "&b/xmas &7<on|off|status|reload|biome|storm|backup|update|feature|stats|debug>"
+  players-only: "&cThis command can only be used in-game."
+
+  # Quotes needed because YAML interprets 'on'/'off' as booleans
+  "on":
+    success: "&aEvent activated. &7(Snow features are running)"
+    restore-running: "&c&lA biome restore is still running! &7Please wait until it has finished."
+    already-active: "&eChristmasSeason is already active. &7Use '/xmas reload' to restart the features."
+    activation-running: "&eChristmasSeason is being activated right now (SAFE backup). &7Please wait a moment."
+    fix-running: "&eA fix-diff is running. &7Please wait until it has finished."
+    backup-failed: "&c&lWARNING: SAFE backup could not be created! &7Check disk space and permissions of the backup folder."
+    snapshot-disabled: "&c&lWARNING: Snapshot system is disabled (enableSnapshot: false)! &cBiomes are changed WITHOUT a backup - no automatic restore possible."
+
+  "off":
+    cleanup: "&7Removing event entities, items and gift chests..."
+    success: "&cEvent deactivated. &7(Biomes and snow are restored in batches)"
+    backup-failed: "&c&lWARNING: Timestamp backup failed! &7The restore runs anyway."
+    already-inactive: "&eChristmasSeason is already off. &7Snapshots left by an earlier restore are reset again, if there are any."
+
+  status:
+    message: "&bStatus: {0} &7| Snowstorm: {1}"
+    active: "&aON"
+    inactive: "&cOFF"
+    region: "&7Region protection: &f{0}"
+    restoring: "&eBiome restore in progress: &f{0}"
+    worlds: "&7Snow worlds: &f{0}"
+    objects: "&7Tracked: &f{0} &7gift chests, &f{1} &7decorations, &f{2} &7Wichtel/elves, &f{3} &7snowmen"
+    snapshot: "&7Snapshot chunks: &f{0}"
+    converting: "&eWorld conversion running: &f{0}"
+    schedule: "&7Schedule: &f{0} &7days until start, &f{1} &7days left"
+    gifts-opened: "&7Gifts opened so far: &f{0}"
+
+  reload:
+    success: "&aConfig and language reloaded."
+    error: "&cReload failed - see console."
+
+  biome:
+    usage: "&b/xmas biome &7<set|clearsnap|status|info|compare|fix-diff|convert-all>"
+    conversion-unavailable: "&cBiome changes are unavailable: &7'biome.enabled' is off or the snapshot database could not be opened."
+
+    set:
+      usage: "&b/xmas biome set &e<BIOME> &7[radius_chunks]"
+      unknown-biome: "&cUnknown biome."
+      invalid-radius: "&cInvalid number for radius."
+      radius-too-large: "&cRadius {0} is too large - at most &f{1} &cchunks are allowed."
+      only-active: "&c/xmas biome set only works while ChristmasSeason is active. &7Run '/xmas on' first."
+      success: "&aBiome set: &e{0} &7chunk(s) scheduled."
+
+    restore:
+      disabled: "&c&lThis command is disabled &7(it could freeze the server). Use '/xmas off' to restore biomes."
+
+    clearsnap:
+      success: "&aSnapshot deleted."
+      failed: "&cThe snapshot could not be deleted. &7See the console for details."
+      blocked-active: "&c&lERROR: ChristmasSeason is active! &7Deleting the snapshot while biomes are modified would lose the originals permanently. Run '/xmas off' first."
+      no-backup: "&c&lWARNING: No backup available! &7Create one first: '/xmas backup create'"
+
+    status:
+      header: "&7═══ Snapshot database ═══"
+      db-inactive: "&c✗ Database: NOT ACTIVE &7(event inactive or enableSnapshot: false)"
+      db-active: "&a✓ Database: ACTIVE"
+      db-chunks: "&7  Chunks: &f{0}"
+      db-size: "&7  Size: &f{0} MB"
+      db-error: "&c✗ Error reading database: {0}"
+
+    compare:
+      usage: "&b/xmas biome compare &e<backup-ID> &7- compares current biomes with a backup"
+      running: "&7Comparing biomes with backup... &7This can take a while."
+      already-running: "&eA comparison or fix-diff is already running. &7Please wait until it has finished."
+      failed: "&c✗ Comparison failed! See console."
+      header: "&6═══ COMPARISON RESULT ═══"
+      backup: "&7Backup: &f{0}"
+      compared: "&7Chunks compared: &f{0}"
+      identical: "&7Identical: &a{0} &7({1}%)"
+      differences: "&7Different: &c{0}"
+      top-header: "&7Top 5 chunks with differences:"
+      top-entry: "&7  {0}. &fChunk[{1}, {2}] &7- &c{3} &7cells"
+      fix-hint: "&eFix: &f/xmas biome fix-diff {0}"
+      footer: "&6═══════════════════════════"
+
+    fix-diff:
+      usage: "&b/xmas biome fix-diff &e<backup-ID> &7[confirm] - restores differing chunks from a backup"
+      warning: "&c&lWARNING: &7All differing chunks will be overwritten with the backup biomes!"
+      confirm: "&eConfirm with: &f/xmas biome fix-diff {0} confirm"
+      running: "&7Fixing differences... &7This can take a few minutes."
+      blocked-active: "&c/xmas biome fix-diff only works while the event is off. &7Run '/xmas off' first."
+      done: "&a✓ Fix complete! &7Restored: &f{0} &7chunks"
+      failed: "&c✗ Fix failed! See console."
+
+    info:
+      header: "&6═══ Biome info at &f{0} {1} {2} &6═══"
+      current: "&7Current biome: &f{0} &7- naturally snowy: {1}&7, naturally icy: {2}"
+      original: "&7Original (snapshot): &f{0} &7- naturally snowy: {1}&7, naturally icy: {2}"
+      no-snapshot: "&7No snapshot for this chunk &8(never converted, or restored and cleared)"
+      flags: "&7Excluded: {0} &7| processed this session: {1} &7| manual set: {2}"
+      range: "&7Configured Y range: &f{0} &7to &f{1}"
+      # Quotes needed because YAML interprets yes/no as booleans
+      "yes": "&ayes"
+      "no": "&cno"
+    convert-all:
+      usage: "&b/xmas biome convert-all &e[radius_chunks] [world] confirm &7- converts the whole area around spawn"
+      warning: "&c&lWARNING: &7This loads and converts &f{0} &7chunks in &f{1}&7. The snapshot database grows accordingly."
+      confirm: "&eConfirm with: &f/xmas biome convert-all {0} {1} confirm"
+      started: "&a✓ Conversion started: &f{0} &7chunks in &f{1}&7. Progress in console and '/xmas status'."
+      running: "&eA conversion is already running: &f{0} &7- '/xmas biome convert-all cancel' stops it."
+      cancelled: "&c✗ Conversion cancelled."
+      only-active: "&cconvert-all only works while ChristmasSeason is active."
+      not-snow-world: "&cThat world is not a snow world (see snowWorld/snowWorlds in config.yml)."
+      radius-too-large: "&cRadius {0} is too large - at most &f{1} &cchunks are allowed."
+
+  debug:
+    "on": "&a✓ Debug mode enabled. &7Tip: '/xmas debug verbose' for even more detail."
+    "off": "&c✗ Debug mode disabled."
+    verbose-on: "&a✓ Verbose debug mode enabled &7(includes biome snapshot details)."
+    verbose-off: "&c✗ Verbose debug mode disabled. &7Normal debug logs stay active."
+
+  storm:
+    usage: "&b/xmas storm &7<on|off|toggle|status|pulse>"
+    "on": "&bSnowstorm: &aON"
+    "off": "&bSnowstorm: &cOFF"
+    toggle: "&bSnowstorm: {0}"
+    status: "&bSnowstorm: {0}"
+    pulse:
+      success: "&bSnowstorm: &e{0}&7s pulse."
+      invalid-duration: "&cInvalid number for seconds."
+      world-not-found: "&cTarget world not found."
+
+  update:
+    usage: "&b/xmas update &7<check>"
+    checking: "&7Checking for updates..."
+    available: "&a&lUpdate available! &7Current: &c{0} &7- Latest: &a{1}"
+    links: "&7Download: &f{0} &7| &f{1}"
+    up-to-date: "&a✓ You are running the latest version &7({0})."
+    failed: "&c✗ Update check failed. &7No connection to Modrinth."
+
+  backup:
+    usage: "&b/xmas backup &7<list|restore|create|clear>"
+    restoring: "&7Restoring backup..."
+    restored: "&a✓ Backup restored!"
+    restore-failed: "&c✗ Restore failed! See console."
+    creating: "&7Creating backup..."
+    created: "&a✓ Backup created!"
+    create-failed: "&c✗ Backup failed! See console."
+    blocked-active: "&cBackups can only be restored while the event is off. &7Run '/xmas off' first and wait for the restore."
+    clear-confirm: "&c&lWARNING: &7This deletes &f{0} &7timestamp and emergency backup(s) (SAFE is kept). Confirm with: &f/xmas backup clear confirm"
+
+  feature:
+    usage: "&b/xmas feature &e<name> <on|off> &7- toggles a feature at runtime (saved to config.yml)"
+    unknown: "&cUnknown feature: &f{0}"
+    status-on: "&7Feature &f{0}&7: &aenabled"
+    status-off: "&7Feature &f{0}&7: &cdisabled"
+    enabled: "&a✓ Feature &f{0} &aenabled."
+    disabled: "&c✗ Feature &f{0} &cdisabled."
+
+  stats:
+    header: "&6═══ Gift statistics &7(total opened: &f{0}&7) ═══"
+    entry: "&7  {0}. &f{1} &7- &e{2}"
+    player: "&7{0}: &e{1} &7gifts opened, &e{2} &7advent doors"
+    unknown-player: "&cUnknown player: &f{0}"
+
+# Commands - /xmasgift
+gift:
+  spawned: "&aGift spawned!"
+  spawn-failed: "&cNo gift placed here &7(another chest is adjacent)."
+  opened: "&a🎁 Merry Christmas! &7You have opened &e{0} &7gift(s) so far."
+
+# Entity and item names
+entity:
+  wichtel: "&aWichtel"
+  elf: "&bElf"
+  snowman: "&fSnowman"
+  decoration: "&aChristmas Decoration"
+  gift-chest: "&c&lChristmas Gift"
+
+# Broadcasts
+broadcast:
+  gift-spawned: "&c🎁 A Christmas gift appeared in &e{0} &cat &e{1} {2} {3}&c!"
+  gift-opened: "&a🎁 &e{0} &aopened a Christmas gift at &e{1} {2} {3}&a!"
+  event-activated: "&b❄ &fThe Christmas season has begun! &7Snow, gifts and festive company await."
+  event-deactivated: "&b❄ &fThe Christmas season is over. &7Thanks for celebrating with us!"
+
+# Advent calendar
+advent:
+  usage: "&b/advent &7[status|<day>]"
+  disabled: "&cThe advent calendar is disabled."
+  event-inactive: "&cThe advent calendar is only available while the Christmas event is active."
+  not-in-season: "&cThe advent calendar runs from {0}.{1}. to {2}.{3}."
+  invalid-day: "&cPlease choose a day between {0} and {1}."
+  future-day: "&cDoor {0} is not open yet - patience!"
+  no-catch-up: "&cMissed doors cannot be opened later on this server."
+  already-claimed: "&eYou have already opened door {0}."
+  claimed: "&a🎄 Door {0} opened! &7Your reward is in your inventory."
+  broadcast: "&a🎄 &e{0} &aopened door &e{1} &aof the advent calendar!"
+  status-header: "&6═══ Advent calendar &7({0}/{1} doors opened) ═══"
+  today-claimed: "&7Today's door ({0}) is already open."
+  today-open: "&eDoor {0} is waiting for you: &f/advent"
+
+# Update notice for operators (links are appended as clickable text)
+update:
+  header: "&8&l&m                                    "
+  available: "&b&lChristmasSeason &7- &aUpdate available!"
+  current: "&7Current version: &c{0}"
+  latest: "&7Latest version:  &a{0}"
+  download: "&7Download:"
+  footer: "&8&l&m                                    "
+
+# /xmasoptout
+optout:
+  usage: "&b/xmasoptout &7<wichtel|elves|snowmen|all> &8- switch a mob type off or on for yourself"
+  status-header: "&6&lFestive mobs for you:"
+  status-line: "&7{0}: {1}"
+  state-on: "&aactive"
+  state-off: "&copted out"
+  opted-out: "&7You opted out of &f{0}&7."
+  opted-in: "&7Back on for you: &f{0}&7."
+  category:
+    wichtel: "Wichtel"
+    elves: "Elves"
+    snowmen: "Snowmen"
+    all: "all festive mobs"
+
+# Wichtel pranks and elf help
+mobs:
+  wichtel:
+    tie-shoes: "&aA Wichtel tied your shoelaces together!"
+  elves:
+    return-loot: "&bAn elf brought back one of your items!"
+    heal: "&bAn elf's magic soothes your wounds."
+    treat: "&bAn elf baked something for you!"
+    gift-trail: "&bAn elf shows you the way to a gift!"
+
+# Console logs
+log:
+  reload-error: "Reload failed: {0}"
+
+  config:
+    mobs-migrated: "Moved the settings of Wichtel, elves and snowmen from config.yml to mobs.yml."
+    unknown-target-biome: "config.yml: unknown biome in biome.target: '{0}' - SNOWY_PLAINS will be used."
+    unknown-material: "config.yml: unknown material '{0}' in {1} - entry is ignored."
+    unknown-enchantment: "config.yml: unknown enchantment '{0}' in {1} - skipped."
+    loot-entry-invalid: "config.yml: invalid loot entry in {0} - use MATERIAL:amount or the extended form."
+    unknown-sound: "config.yml: unknown sound '{0}' - no sound will be played."
+    world-not-found: "config.yml: snow world '{0}' is not loaded."
+    invalid-timezone: "config.yml: invalid time zone '{0}' - using the server time zone."
+
+  schedule:
+    enabled: "Schedule active: {0} to {1} ({2})"
+    invalid-date: "config.yml: invalid schedule date '{0}' (use MM-dd)"
+    activating: "Schedule: season window reached - activating ChristmasSeason."
+    deactivating: "Schedule: season window over - deactivating ChristmasSeason."
+
+  convert:
+    progress: "World conversion: {0}/{1} chunks"
+    complete: "World conversion complete: {0} chunks in {1}s"
+
+  startup:
+    separator: "═══════════════════════════════════════════"
+    active-without-db-1: " WARNING: ChristmasSeason is active but no snapshot database exists!"
+    active-without-db-2: " Biomes may have been changed and cannot be restored."
+    active-without-db-3: " Check: /xmas backup list (available backups)"
+    db-corrupt-1: " DATABASE CORRUPTION DETECTED!"
+    db-corrupt-2: " Integrity check: {0}"
+    db-corrupt-3: " Recommended: /xmas backup restore SAFE confirm"
+    db-check-failed: "Database integrity check failed: {0} - the database may be damaged, check /xmas backup list"
+    emergency-found-1: " The snapshot database is missing, but {0} emergency backup(s) exist (written when the server stopped during the event)."
+    emergency-found-2: " Restore one before '/xmas off', otherwise the biomes cannot be reset: /xmas backup list -> /xmas backup restore <ID> confirm"
+    restore-unfinished-1: " {0} chunk(s) from an unfinished restore are still waiting - the event is off, but their biomes are not back yet."
+    restore-unfinished-2: " Run /xmas off to finish the restore."
+    stopped-while-active: "Server is stopping while ChristmasSeason is ACTIVE - creating emergency backup of the biome database."
+
+  cleanup:
+    decorations: "Decorations removed: {0}"
+    gifts: "Gift chests removed: {0}"
+    wichtel: "Wichtel & elves removed: {0} (tracked: {1} Wichtel, {2} elves)"
+    snowmen: "Snowmen removed: {0}"
+
+  biome:
+    database-ready: "Biome snapshot database ready."
+    error-opening-database: "Error opening snapshot database: {0}"
+    snapshot-system-disabled: "Snapshot system disabled! Automatic restore not possible."
+    system-disabled-config: "Biome snapshot system disabled (enableSnapshot: false)"
+
+    restore-error-header: "═══ BIOME RESTORE ERROR ═══"
+    no-snapshot-available: "No biome snapshot available! Restore not possible."
+    snapshot-disabled-or-error: "Snapshot system was disabled or a database error occurred."
+    solution-enable-snapshot: "Solution: set 'enableSnapshot: true' in config.yml"
+    restore-already-running: "Biome restore already running - second call ignored."
+
+    restore-start-header: "═══ BIOME RESTORE START ═══"
+    chunks-in-database: "Chunks in database: {0}"
+    snapshot-empty: "Biome snapshot is empty! Nothing to restore."
+    snapshot-timing-question: "Were chunks snapshotted while 'xmas on' was active?"
+    separator-line: "═══════════════════════════"
+    starting-restore: "Starting restore for {0} chunks..."
+    budget: "Budget: {0} chunks/tick"
+
+    world-not-found: "World not found: {0}"
+    chunk-data-not-in-db: "Chunk data not in database: {0},{1}"
+    chunk-error: "Error at chunk {0},{1}: {2}"
+    error-restoring-chunk: "Error restoring chunk {0},{1}: {2}"
+    chunk-not-restored: "Chunk {0},{1} was NOT restored - stays in the database for the next attempt."
+    chunk-not-loaded-db: "Chunk {0},{1} could not be loaded - stays in the database for the next attempt."
+    chunks-kept-for-retry: "{0} chunk(s) not restored - their snapshots stay in the database for the next '/xmas off'."
+    restore-progress: "Biome restore: {0}/{1} (restored: {2}, errors: {3})"
+
+    restore-complete-header: "═══ BIOME RESTORE COMPLETE ═══"
+    processed: "Processed: {0} chunks"
+    restored-count: "Restored: {0} chunks"
+    error-count: "Errors: {0} chunks"
+    duration: "Duration: {0}s"
+    separator-footer: "════════════════════════════"
+
+    error-clearing-db: "Error clearing/closing database: {0}"
+    fatal-error: "FATAL ERROR during biome restore: {0}"
+    error-retrieving-data: "Error retrieving chunk data: {0}"
+    snapshot-deleted: "Biome snapshot deleted."
+    error-deleting-snapshot: "Error deleting snapshot: {0}"
+    error-saving-snapshot: "Error saving chunk snapshot: {0}"
+
+  compare:
+    backup-not-found: "Backup file not found: {0}"
+    start: "Comparing {0} chunks with the current world..."
+    progress: "Progress: {0}/{1} ({2} differences)"
+    complete: "Comparison complete: {0} chunks compared, {1} identical, {2} different"
+    error: "Error during comparison: {0}"
+    recomputing: "Computing comparison..."
+    nothing-to-fix: "No differences found - nothing to fix."
+    fix-start: "Fixing {0} chunks..."
+    fix-progress: "Progress: {0}/{1} chunks fixed"
+    fix-complete: "Fix complete: {0} chunks restored"
+    fix-error: "Error during fix: {0}"
+    timeout: "A chunk task did not finish within {0}s - aborting (plugin disabled or world unloaded?)"
+
+  backup:
+    directory-created: "Backup directory created: {0}"
+    safe-created: "SAFE backup created in '{0}' ({1} KB)"
+    timestamp-created: "Backup created: {0} ({1} KB)"
+    emergency-created: "EMERGENCY backup created: {0} ({1} KB)"
+    error-creating-safe: "Error creating SAFE backup: {0}"
+    error-creating-timestamp: "Error creating timestamp backup: {0}"
+    error-creating-emergency: "Error creating emergency backup: {0}"
+    error-deleting: "Error deleting backup '{0}'"
+    file-not-found: "Backup file not found: {0}"
+    restore-while-active: "Backup restore refused: the event is ACTIVE. Converted chunks would lose their original biomes - run '/xmas off' first."
+    closing-database: "Closing database for backup restore..."
+    restored: "Backup '{0}' restored ({1} KB)"
+    error-restoring: "Error restoring backup: {0}"
+    cleared: "{0} backup(s) deleted."
+    list-header: "&6=== BACKUPS ==="
+    list-entry: "&7  [{0}] &f{1} &7({2} KB)"
+    list-empty: "&7No backups available."
+    list-footer: "&6================"
+    restore-usage: "&b/xmas backup restore &e<ID> &7[confirm]"
+    invalid-id: "&cInvalid backup ID. &7See /xmas backup list"
+    restore-confirm: "&aPlease confirm the restore:"
+    restore-warning: "&c  The current database will be replaced!"
+    restore-command: "&e  /xmas backup restore {0} confirm"
+
+  database:
+    jdbc-not-found: "SQLite JDBC driver not found! The plugin cannot work."
+    opened: "Biome snapshot database opened: {0}"
+    cleared: "Biome snapshot database cleared."
+    closed: "Biome snapshot database closed."
+    error-closing: "Error closing database: {0}"
+    checkpoint-failed: "WAL checkpoint failed: {0} - a backup taken now may be incomplete."
+    null-biome-snapshot: "NULL biome during snapshot creation @ layer={0}, x={1}, z={2} - using PLAINS"
+    error-compressing-3d: "Error compressing 3D biome data: {0}"
+    invalid-3d-format: "Unknown snapshot format! Magic byte: {0}"
+    unexpected-end-3d: "Unexpected end of 3D biome data!"
+    empty-3d-name: "Empty biome name @ layer={0}, x={1}, z={2} - using PLAINS"
+    corrupted-3d-name-too-long: "CORRUPTED DATABASE: biome name length {0} @ layer={1}, x={2}, z={3}"
+    stream-misalignment-3d: "Stream misalignment detected! The database is corrupted."
+    solution-clearsnap: "Solution: /xmas biome clearsnap and reload the chunks for a fresh snapshot"
+    stream-premature-3d: "Stream ended prematurely while reading a biome name! expected={0}, got={1}"
+    unknown-3d-biome: "Unknown biome '{0}' in snapshot (data pack removed?) - using PLAINS"
+    error-parsing-biome: "Error parsing biome key '{0}': {1}"
+    old-format-warning: "Loading snapshot in the legacy ordinal format - biome mapping may be off!"
+    invalid-biome-ordinal: "Invalid biome ordinal: {0} (max: {1})"
+    error-decompressing-3d: "Error decompressing 3D biome data: {0}"
+    delete-chunk-error: "Error deleting chunk from database: {0}"
+    stats-header: "=== Biome snapshot statistics ==="
+    stored-chunks: "Stored chunks: {0}"
+    database-size: "Database size: {0} MB"
+    average-per-chunk: "Average per chunk: {0} KB"
+    stats-footer: "=================================="
+    error-retrieving-stats: "Error retrieving statistics: {0}"
+
+  update:
+    check-failed: "Update check failed: no connection to Modrinth."
+    available: "ChristmasSeason update available! Current: {0} - Latest: {1}"
+    download: "Download: {0} | {1}"
+
+  # Debug logs (visible with /xmas debug verbose)
+  debug:
+    restore:
+      chunk: "[RESTORE] Restoring chunk {0},{1}"
+      snapshot-info: "[RESTORE] Snapshot: yStart={0}, yStep={1}, layers={2}"
+      complete: "[RESTORE] Restored: {0} biome cells"
+    snapshot:
+      creating: "[SNAPSHOT] Creating 3D snapshot for chunk {0},{1}"
+      biomes-found: "[SNAPSHOT] Found biomes: {0}"
+      warning-snowy: "[SNAPSHOT] Chunk {0},{1} is already 100% target biome - snapshot written anyway (restore fallback)"
+      saved: "[SNAPSHOT] Saved: {0},{1} ({2} layers)"
