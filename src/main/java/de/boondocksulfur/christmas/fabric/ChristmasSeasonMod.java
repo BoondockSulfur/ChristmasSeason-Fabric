@@ -1,6 +1,8 @@
 package de.boondocksulfur.christmas.fabric;
 
+import de.boondocksulfur.christmas.fabric.biome.BiomeCompare;
 import de.boondocksulfur.christmas.fabric.biome.BiomeSnowManager;
+import de.boondocksulfur.christmas.fabric.biome.SnapshotBackup;
 import de.boondocksulfur.christmas.fabric.cmd.XmasCommand;
 import de.boondocksulfur.christmas.fabric.config.YamlConfig;
 import de.boondocksulfur.christmas.fabric.data.Markers;
@@ -17,6 +19,7 @@ import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +46,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final StateFile state = new StateFile(dataFolder.resolve("data").resolve("state.yml"));
     private final BiomeSnowManager biomes = new BiomeSnowManager(this);
     private final EventController events = new EventController(this);
+    private final SnapshotBackup backups = new SnapshotBackup(this);
+    private final BiomeCompare compare = new BiomeCompare(this);
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
     /** Worlds are loaded and features may run. */
@@ -54,7 +59,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     public void onInitializeServer() {
         instance = this;
         Markers.register();
-        BiomeSnowManager.register();
+        de.boondocksulfur.christmas.fabric.biome.ChunkRunner.register();
 
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) ->
                 XmasCommand.register(dispatcher, this));
@@ -65,6 +70,12 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(scheduler::tick);
 
         ServerChunkEvents.CHUNK_LOAD.register((level, chunk, generated) -> biomes.onChunkLoad(level, chunk));
+        // A cached chunk that becomes accessible again fires no load event
+        ServerChunkEvents.FULL_CHUNK_STATUS_CHANGE.register((level, chunk, oldStatus, newStatus) -> {
+            if (oldStatus == FullChunkStatus.INACCESSIBLE && newStatus != FullChunkStatus.INACCESSIBLE) {
+                biomes.onChunkLoad(level, chunk);
+            }
+        });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> biomes.onPlayerQuit(handler.getPlayer().getUUID()));
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, blockState, blockEntity) -> {
             if (level instanceof ServerLevel serverLevel) biomes.requestSurfaceRecheck(serverLevel, pos);
@@ -89,12 +100,20 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         performStartupChecks();
         started = true;
         if (isActive()) startFeatures();
+        events.startSchedule();
         LOGGER.info("ChristmasSeason {} ready", version());
     }
 
     private void onServerStopping(MinecraftServer server) {
         started = false;
+        boolean wasActive = isActive();
+        events.stopSchedule();
+        // Close the database first so the emergency copy is complete
         biomes.shutdown();
+        if (wasActive && config.getBoolean("biome.enableSnapshot", true)) {
+            lang.logWarning("log.startup.stopped-while-active");
+            backups.createEmergencyBackup();
+        }
         scheduler.shutdown(10);
         this.server = null;
     }
@@ -125,6 +144,15 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
             lang.logWarning("log.startup.separator");
         }
         if (Files.exists(dbFile)) scheduler.runAsync(() -> checkDatabase(dbFile, active));
+
+        // Every stop during the season writes one; they only matter while the event runs without its database
+        int emergencies = backups.countEmergencyBackups();
+        if (emergencies > 0 && active && !Files.exists(dbFile)) {
+            lang.logWarning("log.startup.separator");
+            lang.logWarning("log.startup.emergency-found-1", emergencies);
+            lang.logWarning("log.startup.emergency-found-2");
+            lang.logWarning("log.startup.separator");
+        }
     }
 
     private void checkDatabase(Path dbFile, boolean active) {
@@ -174,6 +202,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         if (started) {
             stopFeatures(true);
             if (isActive()) startFeatures();
+            events.startSchedule();
         }
     }
 
@@ -218,6 +247,18 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public EventController events() {
         return events;
+    }
+
+    public SnapshotBackup backups() {
+        return backups;
+    }
+
+    public BiomeCompare compare() {
+        return compare;
+    }
+
+    public StateFile state() {
+        return state;
     }
 
     /** The running server, or {@code null} outside of a server session. */

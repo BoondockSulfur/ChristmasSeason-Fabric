@@ -104,6 +104,33 @@ public final class YamlConfig extends ConfigSection {
         return new YamlConfig(file, Map.of(), defaults, List.of(), String.valueOf(e.getMessage()));
     }
 
+    /**
+     * Replaces the value of one existing scalar key in {@code file}; everything else in the file
+     * (comments, formatting, other values) stays byte for byte the same.
+     *
+     * @param value the new value as YAML text, e.g. {@code true} or {@code "text"}
+     * @return {@code false} if the key does not exist as a plain value
+     */
+    public static boolean setValue(Path file, String path, String value) throws IOException {
+        String text = Files.readString(file, StandardCharsets.UTF_8);
+        Node node = yaml().compose(new StringReader(text));
+        for (String part : path.split("\\.")) {
+            if (!(node instanceof MappingNode mapping)) return false;
+            NodeTuple tuple = find(mapping, part);
+            if (tuple == null) return false;
+            node = tuple.getValueNode();
+        }
+        if (!(node instanceof ScalarNode)) return false;
+        // Marks count code points; convert to char offsets for strings with non-BMP characters
+        int start = text.offsetByCodePoints(0, node.getStartMark().getIndex());
+        int end = text.offsetByCodePoints(0, node.getEndMark().getIndex());
+        String updated = text.substring(0, start) + value + text.substring(end);
+        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.writeString(temp, updated, StandardCharsets.UTF_8);
+        Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        return true;
+    }
+
     /** Read-only section built from a bundled resource only (empty if it does not exist). */
     public static ConfigSection bundled(String resource) throws IOException {
         String text = readResource(resource);

@@ -42,6 +42,11 @@ public final class StateFile {
         }
     }
 
+    /** Boolean value, or {@code null} if the key is not set. */
+    public synchronized Boolean getBooleanOrNull(String key) {
+        return values.get(key) instanceof Boolean b ? b : null;
+    }
+
     public synchronized boolean getBoolean(String key, boolean def) {
         return values.get(key) instanceof Boolean b ? b : def;
     }

@@ -104,7 +104,7 @@ public final class SnapshotDatabase {
         try {
             if (!connection.isClosed()) {
                 connection.close();
-                lang.logInfo("log.database.closed");
+                if (!readOnly) lang.logInfo("log.database.closed");
             }
         } catch (SQLException e) {
             lang.logWarning("log.database.error-closing", e.getMessage());

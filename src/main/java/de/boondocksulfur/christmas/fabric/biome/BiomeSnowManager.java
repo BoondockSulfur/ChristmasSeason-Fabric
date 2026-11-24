@@ -8,14 +8,10 @@ import de.boondocksulfur.christmas.fabric.util.Worlds;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
-import net.minecraft.core.Registry;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -70,8 +66,6 @@ public final class BiomeSnowManager {
     private static final int MAX_PROCESSED_CACHE = 5000;
     private static final int MAX_BORDER_CACHE = 20000;
     private static final long SNAPSHOT_WARNING_INTERVAL_MS = 30_000L;
-    /** Chunk loads kept in flight during a restore, as a multiple of the per-tick budget. */
-    private static final int LOADS_PER_BUDGET = 8;
     /** Pending chunks further than this beyond the view distance move to the missed queue. */
     private static final int PENDING_RANGE_MARGIN = 2;
     private static final int MAX_MISSED = 20000;
@@ -82,11 +76,6 @@ public final class BiomeSnowManager {
     /** Strip of neighbour chunks that biome blur can reach. */
     private static final int STRIP = 4;
     private static final int[][] QUICK_SAMPLES = {{0, 0}, {15, 0}, {0, 15}, {15, 15}, {8, 8}, {0, 8}, {15, 8}, {8, 0}, {8, 15}};
-
-    /** Loads chunks for the restore; expires on its own if a removal is ever missed. */
-    private static final TicketType LOAD_TICKET = Registry.register(BuiltInRegistries.TICKET_TYPE,
-            Identifier.fromNamespaceAndPath(ChristmasSeasonMod.MOD_ID, "chunk_load"),
-            new TicketType(400L, TicketType.FLAG_LOADING));
 
     private final ChristmasSeasonMod mod;
     private final LanguageManager lang;
@@ -126,10 +115,6 @@ public final class BiomeSnowManager {
         this.mod = mod;
         this.lang = mod.lang();
         this.scheduler = mod.scheduler();
-    }
-
-    /** Forces class loading so the ticket type is registered during mod init. */
-    public static void register() {
     }
 
     private record ChunkKey(String world, int x, int z) {
@@ -179,6 +164,7 @@ public final class BiomeSnowManager {
      * @param closeDatabase {@code false} keeps the database open ({@code /xmas off} still needs it)
      */
     public void stop(boolean closeDatabase) {
+        cancelConvertAll();
         if (bubbleTask != null) {
             bubbleTask.cancel();
             bubbleTask = null;
@@ -370,7 +356,10 @@ public final class BiomeSnowManager {
         return nearest;
     }
 
-    /** A chunk finished loading: missed chunks become ready, chunks near a player are queued. */
+    /**
+     * A chunk became accessible (loaded, or promoted again while it was still cached): missed
+     * chunks become ready, chunks near a player are queued, border masks are recorded.
+     */
     public void onChunkLoad(ServerLevel level, LevelChunk chunk) {
         if (!isConversionAllowed() || !config().getBoolean("biome.playerBubble.enabled", true)) return;
         if (!isSnowWorld(level)) return;
@@ -497,13 +486,18 @@ public final class BiomeSnowManager {
      * @return {@code true} if anything changed
      */
     private boolean applyBiomes(ChunkAccess chunk, Snapshot.Layout layout, int[] range, boolean quickCheck) {
+        return applyBiomes(chunk, layout, range, quickCheck, target);
+    }
+
+    private boolean applyBiomes(ChunkAccess chunk, Snapshot.Layout layout, int[] range, boolean quickCheck, Holder<Biome> biome) {
+        ResourceKey<Biome> biomeKey = biome.unwrapKey().orElse(targetKey);
         int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
         if (quickCheck) {
             int matching = 0;
             for (int[] s : QUICK_SAMPLES) {
                 int surface = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, s[0], s[1]);
                 int y = Math.max(range[0], Math.min(surface, range[1] - 1));
-                if (chunk.getNoiseBiome(QuartPos.fromBlock(bx + s[0]), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + s[1])).is(targetKey)) {
+                if (chunk.getNoiseBiome(QuartPos.fromBlock(bx + s[0]), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + s[1])).is(biomeKey)) {
                     matching++;
                 }
             }
@@ -520,7 +514,7 @@ public final class BiomeSnowManager {
                     if (y < range[0] || y >= range[1]) continue;
                     int qy = QuartPos.fromBlock(y);
                     Holder<Biome> current = chunk.getNoiseBiome(qx, qy, qz);
-                    if (current.is(targetKey)) continue;
+                    if (current.is(biomeKey)) continue;
                     boolean allowed;
                     if (BiomeRules.isCave(current)) {
                         if (caveFloor == Integer.MIN_VALUE) caveFloor = caveFloorY(chunk, cx, cz);
@@ -528,7 +522,7 @@ public final class BiomeSnowManager {
                     } else {
                         allowed = BiomeRules.isAllowedToChange(current);
                     }
-                    if (allowed) changes.put(cellKey(qx, qy, qz), target);
+                    if (allowed) changes.put(cellKey(qx, qy, qz), biome);
                 }
             }
         }
@@ -967,90 +961,65 @@ public final class BiomeSnowManager {
         }
         lang.logInfo("log.biome.restore-start-header");
         lang.logInfo("log.biome.chunks-in-database", total);
+        lang.logInfo("log.biome.starting-restore", total);
+        lang.logInfo("log.biome.budget", Math.max(1, perTick));
 
         final Set<ChunkKey> restoreSet = new HashSet<>();
         for (SnapshotDatabase.ChunkCoords c : chunks) restoreSet.add(new ChunkKey(c.world(), c.x(), c.z()));
-        final int budget = Math.max(1, perTick);
-        final int maxLoading = budget * LOADS_PER_BUDGET;
-        final long start = System.currentTimeMillis();
-        final int[] state = new int[5]; // scheduled, finished, restored, errors, loading
         restoreTotal = total;
         restoreFinished = 0;
         restoreErrors = 0;
-        lang.logInfo("log.biome.starting-restore", total);
-        lang.logInfo("log.biome.budget", budget);
 
-        final Runnable completionCheck = () -> {
-            restoreFinished = state[1];
-            restoreErrors = state[3];
-            if (state[1] < total) return;
-            lang.logInfo("log.biome.restore-complete-header");
-            lang.logInfo("log.biome.processed", total);
-            lang.logInfo("log.biome.restored-count", state[2]);
-            if (state[3] > 0) lang.logInfo("log.biome.error-count", state[3]);
-            lang.logInfo("log.biome.duration", (System.currentTimeMillis() - start) / 1000.0);
-            lang.logInfo("log.biome.separator-footer");
-            clearCaches();
-            // Restored chunks were deleted one by one; failed ones stay for the next '/xmas off'
-            if (state[3] > 0) lang.logWarning("log.biome.chunks-kept-for-retry", state[3]);
-            finishDatabase(database, state[3] == 0);
+        Iterator<SnapshotDatabase.ChunkCoords> coords = chunks.iterator();
+        Iterator<ChunkRunner.Job> jobs = new Iterator<>() {
+            @Override
+            public boolean hasNext() {
+                return coords.hasNext();
+            }
+
+            @Override
+            public ChunkRunner.Job next() {
+                SnapshotDatabase.ChunkCoords c = coords.next();
+                ServerLevel level = level(c.world());
+                if (level == null) lang.logWarning("log.biome.world-not-found", c.world());
+                return new ChunkRunner.Job(level, c.x(), c.z(), chunk -> restoreOne(database, level, c, chunk, restoreSet));
+            }
         };
 
-        final TaskScheduler.Task[] task = new TaskScheduler.Task[1];
-        task[0] = scheduler.runTimer(1L, 1L, () -> {
-            int planned = 0;
-            while (planned < budget && state[0] < total && state[4] < maxLoading) {
-                SnapshotDatabase.ChunkCoords coords = chunks.get(state[0]++);
-                planned++;
-                ServerLevel level = level(coords.world());
-                Snapshot snapshot = null;
-                try {
-                    if (level == null) lang.logWarning("log.biome.world-not-found", coords.world());
-                    else snapshot = database.loadChunk(coords.world(), coords.x(), coords.z());
-                    if (level != null && snapshot == null) lang.logWarning("log.biome.chunk-data-not-in-db", coords.x(), coords.z());
-                } catch (SQLException e) {
-                    lang.logWarning("log.biome.chunk-error", coords.x(), coords.z(), e.getMessage());
+        ChunkRunner.start(scheduler, jobs, total, perTick, false, new ChunkRunner.Listener() {
+            @Override
+            public void progress(int finished, int all) {
+                restoreFinished = finished;
+                if (finished % 50 == 0 && finished < all) {
+                    lang.logInfo("log.biome.restore-progress", finished, all, finished - restoreErrors, restoreErrors);
                 }
-                if (snapshot == null) {
-                    state[3]++;
-                    state[1]++;
-                    completionCheck.run();
-                    continue;
-                }
+            }
 
-                final Snapshot snap = snapshot;
-                final ServerLevel lvl = level;
-                if (level.getChunkSource().getChunkNow(coords.x(), coords.z()) != null) {
-                    restoreOne(database, lvl, coords, snap, restoreSet, state, completionCheck);
-                } else {
-                    // Loading happens off the tick; the restore itself runs once the chunk is there
-                    state[4]++;
-                    ChunkPos pos = new ChunkPos(coords.x(), coords.z());
-                    level.getChunkSource().addTicketAndLoadWithRadius(LOAD_TICKET, pos, 0)
-                            .whenComplete((ignored, error) -> scheduler.runSync(() -> {
-                                state[4]--;
-                                try {
-                                    restoreOne(database, lvl, coords, snap, restoreSet, state, completionCheck);
-                                } finally {
-                                    lvl.getChunkSource().removeTicketWithRadius(LOAD_TICKET, pos, 0);
-                                }
-                            }));
-                }
+            @Override
+            public void complete(ChunkRunner.Result result) {
+                restoreErrors = result.failed();
+                lang.logInfo("log.biome.restore-complete-header");
+                lang.logInfo("log.biome.processed", result.total());
+                lang.logInfo("log.biome.restored-count", result.succeeded());
+                if (result.failed() > 0) lang.logInfo("log.biome.error-count", result.failed());
+                lang.logInfo("log.biome.duration", result.millis() / 1000.0);
+                lang.logInfo("log.biome.separator-footer");
+                clearCaches();
+                // Restored chunks were deleted one by one; failed ones stay for the next '/xmas off'
+                if (result.failed() > 0) lang.logWarning("log.biome.chunks-kept-for-retry", result.failed());
+                finishDatabase(database, result.failed() == 0);
             }
-            if (planned > 0 && state[0] % 50 == 0 && state[0] < total) {
-                lang.logInfo("log.biome.restore-progress", state[0], total, state[2], state[3]);
-            }
-            if (state[0] >= total) task[0].cancel();
         });
     }
 
-    private void restoreOne(SnapshotDatabase database, ServerLevel level, SnapshotDatabase.ChunkCoords coords,
-                            Snapshot snapshot, Set<ChunkKey> restoreSet, int[] state, Runnable completionCheck) {
+    /** Restores one loaded chunk and deletes its snapshot on success. */
+    private boolean restoreOne(SnapshotDatabase database, ServerLevel level, SnapshotDatabase.ChunkCoords coords,
+                               LevelChunk chunk, Set<ChunkKey> restoreSet) {
         boolean success = false;
         try {
-            LevelChunk chunk = level.getChunkSource().getChunkNow(coords.x(), coords.z());
-            if (chunk == null) {
-                lang.logWarning("log.biome.chunk-not-loaded-db", coords.x(), coords.z());
+            Snapshot snapshot = database.loadChunk(coords.world(), coords.x(), coords.z());
+            if (snapshot == null) {
+                lang.logWarning("log.biome.chunk-data-not-in-db", coords.x(), coords.z());
             } else {
                 restoreChunkBiomes(level, chunk, snapshot);
                 removeWinterBlocks(database, level, chunk, snapshot);
@@ -1058,12 +1027,11 @@ public final class BiomeSnowManager {
                 refreshBiomes(level, chunk);
                 success = true;
             }
-        } catch (RuntimeException e) {
+        } catch (SQLException | RuntimeException e) {
             lang.logWarning("log.biome.error-restoring-chunk", coords.x(), coords.z(), e.getMessage());
             if (mod.isDebugMode()) ChristmasSeasonMod.LOGGER.warn("Restore error", e);
         }
         if (success) {
-            state[2]++;
             // Delete only after a successful restore, otherwise the chunk would never be retried
             try {
                 database.deleteChunk(coords.world(), coords.x(), coords.z());
@@ -1071,11 +1039,9 @@ public final class BiomeSnowManager {
                 lang.logWarning("log.database.delete-chunk-error", e.getMessage());
             }
         } else {
-            state[3]++;
             lang.logWarning("log.biome.chunk-not-restored", coords.x(), coords.z());
         }
-        state[1]++;
-        completionCheck.run();
+        return success;
     }
 
     private void finishDatabase(SnapshotDatabase database, boolean compact) {
@@ -1263,6 +1229,198 @@ public final class BiomeSnowManager {
         } catch (SQLException e) {
             return null;
         }
+    }
+
+    // ---------------------------------------------------------- manual tools
+
+    /** Largest accepted {@code /xmas biome set} radius (65 x 65 chunks). */
+    public static final int MAX_SET_RADIUS = 32;
+    /** Largest accepted {@code convert-all} radius (2001 x 2001 chunks). */
+    public static final int MAX_CONVERT_RADIUS = 1000;
+
+    private ChunkRunner convertRunner;
+
+    /**
+     * Manual override ({@code /xmas biome set}): sets {@code biome} on the loaded chunks around
+     * a player. Those chunks are left alone by the bubble until the next restore; excluded areas
+     * are skipped.
+     *
+     * @return chunks handled, or -1 if conversion is not allowed right now
+     */
+    public int setBiomeAround(ServerPlayer player, Holder<Biome> biome, int radiusChunks) {
+        if (!isConversionAllowed()) return -1;
+        ServerLevel level = player.level();
+        if (!isSnowWorld(level)) return 0;
+        ChunkPos center = player.chunkPosition();
+        int radius = Math.max(0, Math.min(MAX_SET_RADIUS, radiusChunks));
+        String world = Worlds.id(level);
+        int handled = 0;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                int cx = center.x() + dx, cz = center.z() + dz;
+                if (isExcluded(level, cx, cz)) continue;
+                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) continue;
+                ChunkKey key = new ChunkKey(world, cx, cz);
+                Snapshot.Layout layout = snapshotIfAbsent(level, chunk, key);
+                if (layout == null) continue;
+                manual.add(key);
+                int[] range = applicableRange(level, layout);
+                if (range != null && applyBiomes(chunk, layout, range, false, biome)) refreshBiomes(level, chunk);
+                handled++;
+            }
+        }
+        return handled;
+    }
+
+    /** What the mod knows about one column, for {@code /xmas biome info}. */
+    public record ColumnInfo(String current, String original, boolean hasSnapshot, boolean excluded,
+                             boolean processed, boolean manual, int minY, int maxY) {
+    }
+
+    public ColumnInfo inspect(ServerLevel level, BlockPos pos) {
+        int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
+        ChunkKey key = new ChunkKey(Worlds.id(level), cx, cz);
+        String current = BiomeRules.key(level.getNoiseBiome(QuartPos.fromBlock(pos.getX()),
+                QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())));
+        String original = null;
+        boolean hasSnapshot = false;
+        SnapshotDatabase database = db;
+        if (database != null && database.isOpen()) {
+            try {
+                Snapshot snapshot = database.loadChunk(key.world, cx, cz);
+                if (snapshot != null) {
+                    hasSnapshot = true;
+                    int y = Math.max(snapshot.yStart(), Math.min(pos.getY(), snapshot.yEnd() - snapshot.yStep()));
+                    original = snapshot.biomeAt(pos.getX() & 15, pos.getZ() & 15, y);
+                }
+            } catch (SQLException e) {
+                mod.debug("Snapshot of chunk " + cx + "," + cz + " could not be read: " + e.getMessage());
+            }
+        }
+        return new ColumnInfo(current, original, hasSnapshot, isExcluded(level, cx, cz),
+                processed.contains(key), manual.contains(key), minChangeY(level), maxChangeY(level));
+    }
+
+    public boolean isConvertRunning() {
+        return convertRunner != null;
+    }
+
+    /** "done/total" of the running conversion. */
+    public String getConvertProgress() {
+        ChunkRunner runner = convertRunner;
+        return runner == null ? "0/0" : runner.finished() + "/" + runner.total();
+    }
+
+    /**
+     * Converts every fully generated chunk within {@code radiusChunks} of the world spawn,
+     * {@code biome.convertAll.perTick} chunks per tick. Chunks are loaded through a ticket,
+     * snapshotted and converted, then left to the normal unloading.
+     *
+     * @return {@code false} if conversion is not allowed or a conversion is already running
+     */
+    public boolean startConvertAll(ServerLevel level, int radiusChunks, java.util.function.Consumer<String> progress) {
+        if (!isConversionAllowed() || convertRunner != null) return false;
+        int r = Math.max(1, Math.min(MAX_CONVERT_RADIUS, radiusChunks));
+        BlockPos spawn = level.getRespawnData().pos();
+        int cx0 = spawn.getX() >> 4, cz0 = spawn.getZ() >> 4;
+        int side = 2 * r + 1;
+        int total = side * side;
+        // Coordinates are derived from the index: no list of millions of entries
+        Iterator<ChunkRunner.Job> jobs = new Iterator<>() {
+            private int index;
+
+            @Override
+            public boolean hasNext() {
+                return index < total;
+            }
+
+            @Override
+            public ChunkRunner.Job next() {
+                int i = index++;
+                int x = cx0 + i / side - r, z = cz0 + i % side - r;
+                return new ChunkRunner.Job(level, x, z, chunk -> {
+                    processChunkAt(level, x, z);
+                    return true;
+                });
+            }
+        };
+        int perTick = Math.max(1, config().getInt("biome.convertAll.perTick", 2));
+        convertRunner = ChunkRunner.start(scheduler, jobs, total, perTick, true, new ChunkRunner.Listener() {
+            @Override
+            public void progress(int finished, int all) {
+                if (finished % 200 == 0 && finished < all) progress.accept(lang.raw("log.convert.progress", finished, all));
+            }
+
+            @Override
+            public void complete(ChunkRunner.Result result) {
+                convertRunner = null;
+                progress.accept(lang.raw("log.convert.complete", result.total(), result.millis() / 1000.0));
+            }
+        });
+        return true;
+    }
+
+    /** Stops a running conversion (chunks already loading still finish). */
+    public void cancelConvertAll() {
+        ChunkRunner runner = convertRunner;
+        if (runner != null) runner.cancel();
+    }
+
+    /**
+     * Writes the biomes of {@code snapshot} into a loaded chunk and removes event snow and ice,
+     * like a restore of that chunk ({@code fix-diff}).
+     */
+    public void applySnapshot(ServerLevel level, LevelChunk chunk, Snapshot snapshot) {
+        restoreChunkBiomes(level, chunk, snapshot);
+        removeWinterBlocks(db, level, chunk, snapshot);
+        refreshBiomes(level, chunk);
+    }
+
+    /** Number of 4x4x4 cells whose current biome differs from {@code snapshot}. */
+    public int countDifferences(LevelChunk chunk, Snapshot snapshot) {
+        int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        int differences = 0;
+        for (int layer = 0; layer < snapshot.layers(); layer++) {
+            int qy = QuartPos.fromBlock(snapshot.yStart() + layer * snapshot.yStep());
+            for (int cx = 0; cx < 16; cx += CELL) {
+                for (int cz = 0; cz < 16; cz += CELL) {
+                    String current = BiomeRules.key(chunk.getNoiseBiome(QuartPos.fromBlock(bx + cx), qy, QuartPos.fromBlock(bz + cz)));
+                    if (!current.equals(snapshot.cells()[layer][Snapshot.cell(cx, cz)])) differences++;
+                }
+            }
+        }
+        return differences;
+    }
+
+    /**
+     * Merges the write-ahead log into the main database file. A closed database with a WAL left
+     * behind by a crash is opened and closed once, which merges and removes it.
+     */
+    public void checkpointDatabase() {
+        SnapshotDatabase open = db;
+        if (open != null && open.isOpen()) {
+            open.checkpoint();
+            return;
+        }
+        Path wal = databaseFile().resolveSibling(databaseFile().getFileName() + "-wal");
+        if (!Files.exists(wal)) return;
+        SnapshotDatabase temp = new SnapshotDatabase(databaseFile(), lang);
+        try {
+            temp.open();
+            temp.checkpoint();
+        } catch (SQLException e) {
+            lang.logWarning("log.database.checkpoint-failed", e.getMessage());
+        } finally {
+            temp.close();
+        }
+    }
+
+    /** Statistics for {@code /xmas biome status}: {chunks, bytes}, or {@code null} while closed. */
+    public long[] databaseStats() throws SQLException {
+        SnapshotDatabase open = db;
+        if (open == null || !open.isOpen()) return null;
+        return new long[]{open.getChunkCount(), open.getDatabaseSize()};
     }
 
     // ---------------------------------------------------------- status
