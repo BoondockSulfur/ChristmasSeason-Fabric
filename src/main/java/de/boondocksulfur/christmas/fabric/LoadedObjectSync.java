@@ -5,6 +5,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 
+import de.boondocksulfur.christmas.fabric.gift.DecorationManager;
 import de.boondocksulfur.christmas.fabric.mob.EventMobs;
 import net.minecraft.world.entity.Entity;
 
@@ -43,7 +44,7 @@ public final class LoadedObjectSync {
             level.getChunkSource().chunkMap.forEachReadyToSendChunk(chunk -> queue.add(new Entry(level, chunk)));
             List<Entity> mobs = new ArrayList<>();
             for (Entity entity : level.getAllEntities()) {
-                if (EventMobs.isEventMob(entity)) mobs.add(entity);
+                if (EventMobs.isEventMob(entity) || DecorationManager.isDecoration(entity)) mobs.add(entity);
             }
             for (Entity entity : mobs) syncEntity(level, entity);
         }
@@ -64,11 +65,12 @@ public final class LoadedObjectSync {
         }
     }
 
-    /** Adopts (event active) or removes one event mob. */
+    /** Adopts (event active) or removes one event mob or decoration item. */
     public void syncEntity(ServerLevel level, Entity entity) {
         boolean active = mod.isActive();
         mod.wichtel().sync(level, entity, active);
         mod.snowmen().sync(level, entity, active);
+        mod.decorations().sync(level, entity, active);
     }
 
     /** Adopts or removes the event objects of one loaded chunk. */

@@ -3,6 +3,7 @@ package de.boondocksulfur.christmas.fabric.mob;
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
 import de.boondocksulfur.christmas.fabric.config.ConfigSection;
 import de.boondocksulfur.christmas.fabric.data.Markers;
+import de.boondocksulfur.christmas.fabric.gift.DecorationManager;
 import de.boondocksulfur.christmas.fabric.gift.LootManager;
 import de.boondocksulfur.christmas.fabric.mixin.ItemEntityAccessor;
 import de.boondocksulfur.christmas.fabric.mixin.ItemFrameAccessor;
@@ -344,7 +345,7 @@ public final class WichtelManager {
         AABB box = mob.getBoundingBox().inflate(radius);
 
         for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, box)) {
-            if (Markers.has(item, "decoration")) {
+            if (DecorationManager.isDecoration(item)) {
                 item.discard();
             } else if (stealItems && !Loot.carries(mob) && random.nextDouble() < chance && item.isAlive()
                     && ((ItemEntityAccessor) item).christmasSeason$getPickupDelay() < INFINITE_PICKUP_DELAY

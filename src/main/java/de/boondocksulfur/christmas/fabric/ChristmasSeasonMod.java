@@ -7,6 +7,8 @@ import de.boondocksulfur.christmas.fabric.cmd.XmasCommand;
 import de.boondocksulfur.christmas.fabric.config.YamlConfig;
 import de.boondocksulfur.christmas.fabric.data.Markers;
 import de.boondocksulfur.christmas.fabric.data.StateFile;
+import de.boondocksulfur.christmas.fabric.gift.AdventManager;
+import de.boondocksulfur.christmas.fabric.gift.DecorationManager;
 import de.boondocksulfur.christmas.fabric.gift.GiftManager;
 import de.boondocksulfur.christmas.fabric.gift.LootManager;
 import de.boondocksulfur.christmas.fabric.gift.StatsManager;
@@ -66,6 +68,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final LoadedObjectSync objectSync = new LoadedObjectSync(this);
     private final WichtelManager wichtel = new WichtelManager(this);
     private final SnowmanManager snowmen = new SnowmanManager(this);
+    private final DecorationManager decorations = new DecorationManager(this);
+    private final AdventManager advent = new AdventManager(this);
     private volatile YamlConfig mobConfig;
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
@@ -111,10 +115,11 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
             gifts.onPlayerQuit(handler.getPlayer().getUUID());
             wichtel.onPlayerQuit(handler.getPlayer().getUUID());
             snowmen.onPlayerQuit(handler.getPlayer().getUUID());
+            decorations.onPlayerQuit(handler.getPlayer().getUUID());
         });
         // Event mobs that load with their chunk are adopted or removed on the next tick
         ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
-            if (!started || !EventMobs.isEventMob(entity)) return;
+            if (!started || !(EventMobs.isEventMob(entity) || DecorationManager.isDecoration(entity))) return;
             scheduler.runSync(() -> {
                 if (entity.isAlive() && level.getEntity(entity.getUUID()) == entity) objectSync.syncEntity(level, entity);
             });
@@ -122,6 +127,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
             wichtel.onUnload(entity);
             snowmen.onUnload(entity);
+            decorations.onUnload(entity);
         });
         ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
             wichtel.onDeath(entity);
@@ -156,6 +162,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
             if (Worlds.find(server, entry) == null) lang.logWarning("log.config.world-not-found", entry);
         }
         performStartupChecks();
+        advent.load();
         started = true;
         gifts.startSweep();
         scheduler.runTimer(20L * 60, 20L * 60, () -> scheduler.runAsync(stats::saveIfDirty));
@@ -173,6 +180,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         objectSync.cancel();
         wichtel.stop();
         snowmen.stop();
+        decorations.shutdown();
         gifts.shutdown();
         stats.saveIfDirty();
         // Close the database first so the emergency copy is complete
@@ -192,6 +200,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         gifts.start();
         wichtel.start();
         snowmen.start();
+        decorations.start();
         // Objects that survived a restart or reload get their tracking and lifetime back
         objectSync.start();
     }
@@ -207,6 +216,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         gifts.stop();
         wichtel.stop();
         snowmen.stop();
+        decorations.stop();
     }
 
     /** Warns about an active event without database, a corrupt database or an unfinished restore. */
@@ -378,6 +388,14 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public SnowmanManager snowmen() {
         return snowmen;
+    }
+
+    public DecorationManager decorations() {
+        return decorations;
+    }
+
+    public AdventManager advent() {
+        return advent;
     }
 
     public StateFile state() {

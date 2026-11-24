@@ -120,6 +120,7 @@ public final class EventController {
         boolean managesWeather = mod.storms().managesWeather();
         // Cleanup before stopFeatures() so the trackers are still populated
         lang.send(feedback, "command.off.cleanup");
+        mod.decorations().cleanup();
         mod.gifts().cleanup();
         mod.wichtel().cleanup();
         mod.snowmen().cleanup();

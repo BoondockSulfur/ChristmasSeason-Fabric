@@ -40,7 +40,7 @@ public final class SpawnUtil {
 
     /**
      * Walks down from the highest motion-blocking block until good ground is found and returns
-     * the first position above it with two blocks of air.
+     * the first position above it that is free (air or a snow layer) with air above.
      */
     public static BlockPos findSurface(ServerLevel level, int x, int z) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1, z);
@@ -48,20 +48,20 @@ public final class SpawnUtil {
         if (!isGoodGround(level.getBlockState(pos))) return null;
         pos.move(0, 1, 0);
         int maxY = level.getMaxY() - 1;
-        while ((!level.getBlockState(pos).isAir() || !level.getBlockState(pos.above()).isAir()) && pos.getY() < maxY) {
+        while ((!isFree(level.getBlockState(pos)) || !level.getBlockState(pos.above()).isAir()) && pos.getY() < maxY) {
             pos.move(0, 1, 0);
         }
-        if (!level.getBlockState(pos).isAir() || !level.getBlockState(pos.above()).isAir()) return null;
+        if (!isFree(level.getBlockState(pos)) || !level.getBlockState(pos.above()).isAir()) return null;
         return pos.immutable();
     }
 
     /**
-     * Two blocks of air, good ground, not walled in (at most two solid sides), not far above the
+     * Free spot (air or a snow layer) with air above, good ground, not walled in (at most two solid sides), not far above the
      * centre, open sky and optionally no liquid nearby.
      */
     private static boolean isSafe(ServerLevel level, BlockPos pos, BlockPos center, boolean noWater) {
         if (pos.getY() > center.getY() + MAX_HEIGHT_ABOVE_CENTER) return false;
-        if (!level.getBlockState(pos).isAir() || !level.getBlockState(pos.above()).isAir()) return false;
+        if (!isFree(level.getBlockState(pos)) || !level.getBlockState(pos.above()).isAir()) return false;
         if (!isGoodGround(level.getBlockState(pos.below()))) return false;
         int solidSides = 0;
         for (BlockPos side : new BlockPos[]{pos.east(), pos.west(), pos.south(), pos.north()}) {
@@ -84,6 +84,11 @@ public final class SpawnUtil {
             }
         }
         return false;
+    }
+
+    /** Air, or a snow layer that a chest replaces and mobs and items stand in. */
+    private static boolean isFree(BlockState state) {
+        return state.isAir() || state.is(Blocks.SNOW);
     }
 
     private static boolean isGoodGround(BlockState state) {

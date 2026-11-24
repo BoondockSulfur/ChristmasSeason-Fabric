@@ -76,6 +76,7 @@ public final class XmasCommand {
                                 .then(Commands.literal("off").executes(ctx -> featureSet(ctx, mod, false))))));
 
         OptOutCommand.register(dispatcher, mod);
+        AdventCommand.register(dispatcher, mod);
 
         dispatcher.register(Commands.literal("xmasgift")
                 .requires(Perms.require(Perms.ADMIN))
@@ -108,7 +109,7 @@ public final class XmasCommand {
         boolean storm = mod.storms().isStorming();
         lang.send(source, "command.status.message", mod.isActive() ? on : off, storm ? on : off);
         lang.send(source, "command.status.worlds", String.join(", ", Worlds.snowWorldEntries(mod.config())));
-        lang.send(source, "command.status.objects", mod.gifts().getTrackedCount(), 0,
+        lang.send(source, "command.status.objects", mod.gifts().getTrackedCount(), mod.decorations().getTrackedCount(),
                 mod.wichtel().getTrackedCount(), mod.snowmen().getTrackedCount());
         int chunks = mod.biomes().getSnapshotChunkCount();
         if (chunks >= 0) lang.send(source, "command.status.snapshot", chunks);
@@ -141,8 +142,7 @@ public final class XmasCommand {
             target = self.getUUID();
             name = self.getPlainTextName();
         }
-        // Advent doors follow with the advent calendar
-        return send(ctx, mod, "command.stats.player", name, stats.getGiftsOpened(target), 0);
+        return send(ctx, mod, "command.stats.player", name, stats.getGiftsOpened(target), mod.advent().getClaimedDays(target).size());
     }
 
     private static int reload(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod) {
