@@ -22,5 +22,10 @@
   },
   "mixins": [
     "christmas-season.mixins.json"
+  ],
+  "jars": [
+    {
+      "file": "META-INF/jars/sqlite-jdbc-${sqliteVersion}.jar"
+    }
   ]
 }

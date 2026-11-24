@@ -9,6 +9,10 @@ base {
     archivesName = project.archives_base_name
 }
 
+configurations {
+    sqlite
+}
+
 repositories {
     mavenCentral()
 }
@@ -23,13 +27,58 @@ dependencies {
     implementation "org.yaml:snakeyaml:${project.snakeyaml_version}"
     include "org.yaml:snakeyaml:${project.snakeyaml_version}"
     implementation "org.xerial:sqlite-jdbc:${project.sqlite_version}"
-    include "org.xerial:sqlite-jdbc:${project.sqlite_version}"
+    sqlite "org.xerial:sqlite-jdbc:${project.sqlite_version}"
+}
+
+// sqlite-jdbc ships native libraries for about 20 platforms. Only the platforms Minecraft
+// servers run on are kept; the jar is nested with the same metadata Loom would generate,
+// so Fabric Loader still picks a single sqlite-jdbc version if other mods bundle it too.
+def keptNatives = ['Linux/x86_64', 'Linux/aarch64', 'Linux-Musl/x86_64', 'Linux-Musl/aarch64',
+                   'Windows/x86_64', 'Windows/aarch64', 'Mac/x86_64', 'Mac/aarch64']
+
+def sqliteModJson = layout.buildDirectory.file('sqlite-nested/fabric.mod.json')
+
+tasks.register('sqliteModJson') {
+    def version = project.sqlite_version
+    outputs.file(sqliteModJson)
+    inputs.property('version', version)
+    doLast {
+        sqliteModJson.get().asFile.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+                schemaVersion: 1, id: 'org_xerial_sqlite-jdbc', version: version, name: 'sqlite-jdbc',
+                custom: ['fabric-loom:generated': true]]))
+    }
+}
+
+tasks.register('strippedSqlite', Jar) {
+    dependsOn 'sqliteModJson'
+    archiveFileName = "sqlite-jdbc-${project.sqlite_version}.jar"
+    destinationDirectory = layout.buildDirectory.dir('sqlite-nested')
+    from({ zipTree(configurations.sqlite.singleFile) }) {
+        exclude { element ->
+            def path = element.relativePath.pathString
+            path.startsWith('org/sqlite/native/') && !element.directory
+                    && !keptNatives.any { path.startsWith("org/sqlite/native/${it}/") }
+        }
+        exclude 'META-INF/MANIFEST.MF'
+    }
+    from(sqliteModJson)
+    manifest {
+        attributes('Multi-Release': 'true')
+    }
+}
+
+jar {
+    dependsOn 'strippedSqlite'
+    from(tasks.named('strippedSqlite')) {
+        into 'META-INF/jars'
+    }
 }
 
 processResources {
     inputs.property 'version', project.version
+    inputs.property 'sqliteVersion', project.sqlite_version
     filesMatching('fabric.mod.json') {
-        expand 'version': project.version
+        expand 'version': project.version, 'sqliteVersion': project.sqlite_version
     }
 }
 

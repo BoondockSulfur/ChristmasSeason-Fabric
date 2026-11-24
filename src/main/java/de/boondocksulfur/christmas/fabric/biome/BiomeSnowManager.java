@@ -376,6 +376,7 @@ public final class BiomeSnowManager {
         if (!isSnowWorld(level)) return;
         ChunkPos pos = chunk.getPos();
         ChunkKey key = new ChunkKey(Worlds.id(level), pos.x(), pos.z());
+        recordBorderOnLoad(level, chunk, key);
         if (processed.contains(key) || manual.contains(key)) return;
         if (missed.remove(key)) {
             addBounded(missedReady, key);
@@ -678,9 +679,11 @@ public final class BiomeSnowManager {
                 }
             }
 
-            // Columns that already carry a snow layer or ice existed before the event and are kept
+            // Columns that already carry a snow layer or ice existed before the event and are kept.
+            // Next to converted neighbours the border mask, taken before their snow could spill
+            // over, is the better record; without one those strips count as event snow.
             byte[][] masks = surfaceMasks(level, chunk);
-            clearSpillStrips(database, key, null, masks);
+            replaceSpillStrips(database, key, null, masks, borderMasks(database, key.world, key.x, key.z));
 
             database.saveChunk(key.world, key.x, key.z, new Snapshot(cells, layout.yStart(), layout.yStep(), masks[0], masks[1]));
             knownLayouts.put(key, layout);
@@ -720,10 +723,11 @@ public final class BiomeSnowManager {
 
     /**
      * Snow or ice in the strip next to a neighbour that is already converted may come from the
-     * event (biome blur), so it is not recorded as pre-existing. {@code ignore} is a neighbour
-     * that must not count as converted yet.
+     * event (biome blur). Those strip bits are taken from {@code earlier} (masks recorded before
+     * the neighbour converted) or cleared if there is no earlier record. {@code ignore} is a
+     * neighbour that must not count as converted yet.
      */
-    private void clearSpillStrips(SnapshotDatabase database, ChunkKey chunk, ChunkKey ignore, byte[][] masks) {
+    private void replaceSpillStrips(SnapshotDatabase database, ChunkKey chunk, ChunkKey ignore, byte[][] masks, byte[][] earlier) {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue;
@@ -733,8 +737,10 @@ public final class BiomeSnowManager {
                 int fromZ = dz > 0 ? 16 - STRIP : 0, toZ = dz < 0 ? STRIP : 16;
                 for (int x = fromX; x < toX; x++) {
                     for (int z = fromZ; z < toZ; z++) {
-                        Snapshot.clearBit(masks[0], x, z);
-                        Snapshot.clearBit(masks[1], x, z);
+                        for (int m = 0; m < 2; m++) {
+                            if (earlier != null && Snapshot.isBitSet(earlier[m], x, z)) Snapshot.setBit(masks[m], x, z);
+                            else Snapshot.clearBit(masks[m], x, z);
+                        }
                     }
                 }
             }
@@ -767,7 +773,7 @@ public final class BiomeSnowManager {
                     if (!database.hasChunk(nk.world, nk.x, nk.z)) {
                         byte[][] masks = surfaceMasks(level, neighbour);
                         // The chunk converted right now has not spilled anything yet
-                        clearSpillStrips(database, nk, chunk, masks);
+                        replaceSpillStrips(database, nk, chunk, masks, null);
                         database.saveBorderMasks(nk.world, nk.x, nk.z, masks[0], masks[1]);
                     }
                     borderRecorded.add(nk);
@@ -775,6 +781,35 @@ public final class BiomeSnowManager {
                     mod.debug("Could not store border masks of " + nk.x + "," + nk.z + ": " + e.getMessage());
                 }
             }
+        }
+    }
+
+    /**
+     * A chunk next to a converted neighbour loads without a border record (it was unloaded when
+     * the neighbour converted). Snow only falls in loaded chunks, so nothing can have spilled
+     * into it yet: its whole surface is recorded as the pre-event state.
+     */
+    private void recordBorderOnLoad(ServerLevel level, LevelChunk chunk, ChunkKey key) {
+        SnapshotDatabase database = db;
+        if (database == null || !database.isOpen()) return;
+        if (borderRecorded.contains(key) || knownLayouts.containsKey(key)) return;
+        try {
+            boolean nextToConverted = false;
+            for (int dx = -1; dx <= 1 && !nextToConverted; dx++) {
+                for (int dz = -1; dz <= 1 && !nextToConverted; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    ChunkKey nk = new ChunkKey(key.world, key.x + dx, key.z + dz);
+                    nextToConverted = knownLayouts.containsKey(nk) || database.hasChunk(nk.world, nk.x, nk.z);
+                }
+            }
+            if (!nextToConverted || database.hasChunk(key.world, key.x, key.z)) return;
+            if (borderRecorded.size() > MAX_BORDER_CACHE) borderRecorded.clear();
+            byte[][] masks = surfaceMasks(level, chunk);
+            database.saveBorderMasks(key.world, key.x, key.z, masks[0], masks[1]);
+            borderRecorded.add(key);
+            mod.verbose("Border masks of chunk " + key.x + "," + key.z + " recorded on load");
+        } catch (SQLException e) {
+            mod.debug("Could not store border masks of " + key.x + "," + key.z + ": " + e.getMessage());
         }
     }
 
