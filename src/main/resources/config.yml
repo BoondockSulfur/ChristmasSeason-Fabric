@@ -55,8 +55,7 @@ biome:
   # Leave these areas untouched by the biome bubble (lobbies, build areas, ...)
   exclude:
     areas: []               # - {world: world, x1: -100, z1: -100, x2: 100, z2: 100}
-    worldGuardRegions: []   # - spawn   or   - world:spawn
-    griefPreventionClaims: false
+    claims: false           # true = claimed chunks (see regionIntegration) stay unchanged
 
   # Put snow layers on the surface and freeze still water immediately when a chunk is
   # converted (otherwise snow only accumulates slowly during the storm)
@@ -159,14 +158,12 @@ gifts:
 
 # Wichtel, elves and snowmen are configured in mobs.yml
 
-# Region protection (WorldGuard & GriefPrevention, soft dependencies)
+# Claim and protection mods: every mod that supports the Common Protection API (Flan,
+# Get Off My Lawn, ...) plus Open Parties and Claims. Stealing, pranks and crop growing
+# never happen inside claims.
 regionIntegration:
   enabled: true
-  worldGuard:
-    allowInProtected: false   # true = allow spawns inside WorldGuard regions
-  griefPrevention:
-    allowInClaims: false      # true = allow spawns inside claims
-    allowInAdminClaims: false # true = allow spawns inside admin claims
+  allowInClaims: false      # true = gifts, decorations and mobs may also spawn inside claims
 
 # Advent calendar: /advent opens today's door once per player and day
 advent:
@@ -207,7 +204,7 @@ advent:
       randomPool: []
       commands: []
 
-# Update checker (Modrinth) - one request on startup, then on demand
+# Update checker (Modrinth, Fabric releases for this Minecraft version) - one request on startup, then on demand
 updateChecker:
   enabled: true
   notifyOps: true             # tell operators about updates when they join

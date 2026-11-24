@@ -12,6 +12,9 @@ import de.boondocksulfur.christmas.fabric.gift.DecorationManager;
 import de.boondocksulfur.christmas.fabric.gift.GiftManager;
 import de.boondocksulfur.christmas.fabric.gift.LootManager;
 import de.boondocksulfur.christmas.fabric.gift.StatsManager;
+import de.boondocksulfur.christmas.fabric.integration.PlaceholderIntegration;
+import de.boondocksulfur.christmas.fabric.integration.RegionIntegration;
+import de.boondocksulfur.christmas.fabric.integration.UpdateChecker;
 import de.boondocksulfur.christmas.fabric.mob.EventMobs;
 import de.boondocksulfur.christmas.fabric.mob.SnowmanManager;
 import de.boondocksulfur.christmas.fabric.mob.WichtelManager;
@@ -70,6 +73,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final SnowmanManager snowmen = new SnowmanManager(this);
     private final DecorationManager decorations = new DecorationManager(this);
     private final AdventManager advent = new AdventManager(this);
+    private final RegionIntegration regions = new RegionIntegration(this);
+    private final UpdateChecker updates = new UpdateChecker(this);
     private volatile YamlConfig mobConfig;
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
@@ -86,6 +91,8 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) ->
                 XmasCommand.register(dispatcher, this));
+        PlaceholderIntegration.register(this);
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, srv) -> updates.onJoin(handler.getPlayer()));
 
         ServerLifecycleEvents.SERVER_STARTING.register(this::onServerStarting);
         ServerLifecycleEvents.SERVER_STARTED.register(this::onServerStarted);
@@ -169,6 +176,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         if (isActive()) startFeatures();
         else objectSync.start();
         events.startSchedule();
+        updates.startAutoCheck();
         LOGGER.info("ChristmasSeason {} ready", version());
     }
 
@@ -396,6 +404,14 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public AdventManager advent() {
         return advent;
+    }
+
+    public RegionIntegration regions() {
+        return regions;
+    }
+
+    public UpdateChecker updates() {
+        return updates;
     }
 
     public StateFile state() {

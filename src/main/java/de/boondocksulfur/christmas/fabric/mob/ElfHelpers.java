@@ -119,7 +119,7 @@ final class ElfHelpers {
             }
         }
         if (cfg.getBoolean("elves.helpers.growCrops", true)) {
-            List<BlockPos> crops = findCrops(level, elf);
+            List<BlockPos> crops = findCrops(level, elf, mod);
             if (!crops.isEmpty()) options.add(() -> growCrops(level, crops));
         }
         if (!options.isEmpty()) options.get(random.nextInt(options.size())).run();
@@ -335,13 +335,15 @@ final class ElfHelpers {
         mod.scheduler().runLater(40L, draw);
     }
 
-    private static List<BlockPos> findCrops(ServerLevel level, Mob elf) {
+    private static List<BlockPos> findCrops(ServerLevel level, Mob elf, ChristmasSeasonMod mod) {
         List<BlockPos> crops = new ArrayList<>();
         BlockPos center = elf.blockPosition();
         for (BlockPos pos : BlockPos.betweenClosed(center.offset(-CROP_RADIUS, -3, -CROP_RADIUS), center.offset(CROP_RADIUS, 1, CROP_RADIUS))) {
             BlockState state = level.getBlockState(pos);
             // Pitcher crops grow into two blocks and are no CropBlock, so they are left alone
-            if (state.getBlock() instanceof CropBlock crop && !crop.isMaxAge(state)) crops.add(pos.immutable());
+            if (state.getBlock() instanceof CropBlock crop && !crop.isMaxAge(state) && !mod.regions().isMischiefProtected(level, pos)) {
+                crops.add(pos.immutable());
+            }
         }
         return crops;
     }

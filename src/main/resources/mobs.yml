@@ -4,6 +4,7 @@
 # 'enabled' switches a whole mob type, 'steal.*', 'pranks.enabled' and 'helpers.enabled'
 # switch a group, and every single feature below has its own switch.
 # Players can opt out of each mob type with /xmasoptout.
+# Mischief (stealing, pranks) and crop growing never happen inside claims (see regionIntegration in config.yml).
 
 # Per-player spawn caps (0 = disabled): counts matching mobs within spawning.nearRadius blocks
 spawning:

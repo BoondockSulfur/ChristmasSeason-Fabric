@@ -821,8 +821,9 @@ public final class BiomeSnowManager {
 
     // ---------------------------------------------------------- exclusions
 
-    /** Chunk touches one of the {@code biome.exclude.areas} rectangles. */
+    /** Chunk touches one of the {@code biome.exclude.areas} rectangles, or a claim with {@code biome.exclude.claims}. */
     public boolean isExcluded(ServerLevel level, int chunkX, int chunkZ) {
+        if (config().getBoolean("biome.exclude.claims", false) && mod.regions().isChunkClaimed(level, chunkX, chunkZ)) return true;
         int minX = chunkX << 4, minZ = chunkZ << 4, maxX = minX + 15, maxZ = minZ + 15;
         for (Object entry : config().getList("biome.exclude.areas")) {
             if (!(entry instanceof Map<?, ?> area)) continue;

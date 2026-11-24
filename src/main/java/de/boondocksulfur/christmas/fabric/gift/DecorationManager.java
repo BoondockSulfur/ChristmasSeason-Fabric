@@ -99,7 +99,7 @@ public final class DecorationManager {
         List<String> drops = config().getStringList("decoration.drops");
         if (drops.isEmpty()) return;
         BlockPos place = SpawnUtil.findSafeSpawn(level, player.blockPosition(), 7, 5, false);
-        if (place == null) return;
+        if (place == null || !mod.regions().canSpawnAt(level, place)) return;
         String[] entry = LootManager.splitItemAmount(drops.get(ThreadLocalRandom.current().nextInt(drops.size())));
         Item item = LootManager.resolveItem(entry[0]);
         if (item == null) return;

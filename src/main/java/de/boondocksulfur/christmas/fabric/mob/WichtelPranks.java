@@ -69,7 +69,7 @@ final class WichtelPranks {
         if (cfg.getBoolean("wichtel.pranks.snowball", true)) pranks.add(() -> throwSnowball(level, wichtel, target));
         if (cfg.getBoolean("wichtel.pranks.tieShoes", true)) pranks.add(() -> tieShoes(level, wichtel, target));
         if (cfg.getBoolean("wichtel.pranks.doorsAndCandles", true)) {
-            BlockPos block = findDoorOrCandle(level, wichtel);
+            BlockPos block = findDoorOrCandle(level, wichtel, mod);
             if (block != null) pranks.add(() -> toggleBlock(level, block));
         }
         if (cfg.getBoolean("wichtel.pranks.hide", true) && !wichtel.hasEffect(MobEffects.INVISIBILITY)) {
@@ -86,6 +86,7 @@ final class WichtelPranks {
         double bestSq = Double.MAX_VALUE;
         for (ServerPlayer p : level.getEntitiesOfClass(ServerPlayer.class, wichtel.getBoundingBox().inflate(radius))) {
             if (p.isCreative() || p.isSpectator() || OptOut.isOptedOut(p, OptOut.Category.WICHTEL)) continue;
+            if (mod.regions().isMischiefProtected(level, p.blockPosition())) continue;
             if (cooldownMs > 0 && now - lastPrank.getOrDefault(p.getUUID(), 0L) < cooldownMs) continue;
             double d = p.distanceToSqr(wichtel);
             if (d < bestSq) {
@@ -129,12 +130,12 @@ final class WichtelPranks {
     }
 
     /** A random lit candle, wooden door, trapdoor or gate near the Wichtel, or {@code null}. */
-    private static BlockPos findDoorOrCandle(ServerLevel level, Mob wichtel) {
+    private static BlockPos findDoorOrCandle(ServerLevel level, Mob wichtel, ChristmasSeasonMod mod) {
         BlockPos center = wichtel.blockPosition();
         List<BlockPos> found = new ArrayList<>();
         for (BlockPos pos : BlockPos.betweenClosed(center.offset(-BLOCK_SEARCH_RADIUS, -2, -BLOCK_SEARCH_RADIUS),
                 center.offset(BLOCK_SEARCH_RADIUS, 2, BLOCK_SEARCH_RADIUS))) {
-            if (isPrankBlock(level.getBlockState(pos))) found.add(pos.immutable());
+            if (isPrankBlock(level.getBlockState(pos)) && !mod.regions().isMischiefProtected(level, pos)) found.add(pos.immutable());
         }
         return found.isEmpty() ? null : found.get(ThreadLocalRandom.current().nextInt(found.size()));
     }

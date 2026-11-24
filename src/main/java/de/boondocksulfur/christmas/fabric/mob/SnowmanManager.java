@@ -97,7 +97,7 @@ public final class SnowmanManager {
         if (mod.wichtel().nearCapReached(player, "snowmen.maxNearPlayer", EventMobs::isSnowman)) return;
         // Strict water check: snow golems melt in water
         BlockPos pos = SpawnUtil.findSafeSpawn(level, player.blockPosition(), 10, 5, true);
-        if (pos == null) return;
+        if (pos == null || !mod.regions().canSpawnAt(level, pos)) return;
         SnowGolem golem = EntityTypes.SNOW_GOLEM.create(level, EntitySpawnReason.EVENT);
         if (golem == null) return;
         golem.snapTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, ThreadLocalRandom.current().nextFloat() * 360f, 0f);

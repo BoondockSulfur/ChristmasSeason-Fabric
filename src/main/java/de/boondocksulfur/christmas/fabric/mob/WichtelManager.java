@@ -174,7 +174,7 @@ public final class WichtelManager {
         if (nearCapReached(player, key + ".maxNearPlayer", e -> e.entityTags().contains(tag))) return;
 
         BlockPos pos = SpawnUtil.findSafeSpawn(level, player.blockPosition(), 10, 5, false);
-        if (pos == null) return;
+        if (pos == null || !mod.regions().canSpawnAt(level, pos)) return;
         Mob mob = isWichtel ? EntityTypes.ZOMBIE.create(level, EntitySpawnReason.EVENT)
                 : EntityTypes.ALLAY.create(level, EntitySpawnReason.EVENT);
         if (mob == null) return;
@@ -405,7 +405,7 @@ public final class WichtelManager {
         if (id.endsWith("shulker_box") || id.endsWith("bundle") || blacklist().contains(stack.getItem())) return false;
         // Zombies vanish without drops in peaceful
         if (level.getDifficulty() == Difficulty.PEACEFUL) return false;
-        return !nearRecentDeath(level, at);
+        return !nearRecentDeath(level, at) && !mod.regions().isMischiefProtected(level, BlockPos.containing(at));
     }
 
     private Set<Item> blacklist() {

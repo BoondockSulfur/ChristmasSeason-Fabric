@@ -1,6 +1,7 @@
 package de.boondocksulfur.christmas.fabric.gift;
 
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
+import de.boondocksulfur.christmas.fabric.api.ChristmasSeasonEvents;
 import de.boondocksulfur.christmas.fabric.config.ConfigSection;
 import de.boondocksulfur.christmas.fabric.data.Markers;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
@@ -138,6 +139,7 @@ public final class GiftManager {
             mod.debug("No safe gift spot near " + player.getPlainTextName());
             return;
         }
+        if (!mod.regions().canSpawnAt(level, pos)) return;
         spawnGift(level, pos);
     }
 
@@ -181,6 +183,7 @@ public final class GiftManager {
                 return false;
             }
         }
+        if (!ChristmasSeasonEvents.ALLOW_GIFT_SPAWN.invoker().allowGiftSpawn(level, pos)) return false;
         level.setBlock(pos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
         if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
 
@@ -264,6 +267,7 @@ public final class GiftManager {
         Markers.set(chest, MARK_OPENED, "1");
         chest.setChanged();
         mod.stats().incrementGiftsOpened(player.getUUID(), player.getPlainTextName());
+        ChristmasSeasonEvents.GIFT_OPENED.invoker().onGiftOpened(player, chest.getBlockPos());
 
         ServerLevel level = player.level();
         BlockPos pos = chest.getBlockPos();

@@ -62,6 +62,12 @@ public final class XmasCommand {
                         .executes(ctx -> debug(ctx, mod, false))
                         .then(Commands.literal("verbose").executes(ctx -> debug(ctx, mod, true))))
                 .then(storm(mod))
+                .then(Commands.literal("update")
+                        .executes(ctx -> send(ctx, mod, "command.update.usage"))
+                        .then(Commands.literal("check").executes(ctx -> {
+                            mod.updates().checkCommand(ctx.getSource());
+                            return 1;
+                        })))
                 .then(Commands.literal("stats")
                         .executes(ctx -> stats(ctx, mod, null))
                         .then(Commands.argument("player", StringArgumentType.word())
@@ -109,6 +115,7 @@ public final class XmasCommand {
         boolean storm = mod.storms().isStorming();
         lang.send(source, "command.status.message", mod.isActive() ? on : off, storm ? on : off);
         lang.send(source, "command.status.worlds", String.join(", ", Worlds.snowWorldEntries(mod.config())));
+        lang.send(source, "command.status.region", mod.regions().status());
         lang.send(source, "command.status.objects", mod.gifts().getTrackedCount(), mod.decorations().getTrackedCount(),
                 mod.wichtel().getTrackedCount(), mod.snowmen().getTrackedCount());
         int chunks = mod.biomes().getSnapshotChunkCount();

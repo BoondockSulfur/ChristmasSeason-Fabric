@@ -15,6 +15,13 @@ configurations {
 
 repositories {
     mavenCentral()
+    // Patbox libraries (Common Protection API, Text Placeholder API)
+    maven { url = 'https://maven.nucleoid.xyz/' }
+    // Open Parties and Claims API, compile time only
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
 }
 
 dependencies {
@@ -26,6 +33,11 @@ dependencies {
     include "me.lucko:fabric-permissions-api:${project.permissions_api_version}"
     implementation "org.yaml:snakeyaml:${project.snakeyaml_version}"
     include "org.yaml:snakeyaml:${project.snakeyaml_version}"
+    implementation "eu.pb4:common-protection-api:${project.protection_api_version}"
+    include "eu.pb4:common-protection-api:${project.protection_api_version}"
+    implementation "eu.pb4:placeholder-api:${project.placeholder_api_version}"
+    include "eu.pb4:placeholder-api:${project.placeholder_api_version}"
+    compileOnly "maven.modrinth:open-parties-and-claims:${project.opac_version}"
     implementation "org.xerial:sqlite-jdbc:${project.sqlite_version}"
     sqlite "org.xerial:sqlite-jdbc:${project.sqlite_version}"
 }

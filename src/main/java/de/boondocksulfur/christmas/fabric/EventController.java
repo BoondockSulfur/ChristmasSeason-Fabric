@@ -1,5 +1,6 @@
 package de.boondocksulfur.christmas.fabric;
 
+import de.boondocksulfur.christmas.fabric.api.ChristmasSeasonEvents;
 import de.boondocksulfur.christmas.fabric.biome.BiomeSnowManager;
 import de.boondocksulfur.christmas.fabric.config.YamlConfig;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
@@ -57,6 +58,10 @@ public final class EventController {
      * @return {@code true} if the activation was started
      */
     public boolean activate(CommandSourceStack feedback) {
+        return activate(feedback, ChristmasSeasonEvents.Cause.COMMAND);
+    }
+
+    public boolean activate(CommandSourceStack feedback, ChristmasSeasonEvents.Cause cause) {
         LanguageManager lang = mod.lang();
         if (mod.biomes().isRestoring()) {
             lang.send(feedback, "command.on.restore-running");
@@ -87,6 +92,7 @@ public final class EventController {
                         mod.startFeatures();
                         lang.send(feedback, "command.on.success");
                         if (mod.config().getBoolean("announcements.onActivate", true)) broadcast("broadcast.event-activated");
+                        ChristmasSeasonEvents.STATE_CHANGED.invoker().onStateChanged(true, cause);
                     } finally {
                         activating = false;
                     }
@@ -99,6 +105,10 @@ public final class EventController {
      * already off it only retries snapshots an earlier restore could not reset.
      */
     public boolean deactivate(CommandSourceStack feedback) {
+        return deactivate(feedback, ChristmasSeasonEvents.Cause.COMMAND);
+    }
+
+    public boolean deactivate(CommandSourceStack feedback, ChristmasSeasonEvents.Cause cause) {
         LanguageManager lang = mod.lang();
         BiomeSnowManager biomes = mod.biomes();
         if (biomes.isRestoring()) {
@@ -136,6 +146,7 @@ public final class EventController {
         biomes.restoreAll(perTick, backup, false);
         lang.send(feedback, "command.off.success");
         if (mod.config().getBoolean("announcements.onDeactivate", true)) broadcast("broadcast.event-deactivated");
+        ChristmasSeasonEvents.STATE_CHANGED.invoker().onStateChanged(false, cause);
         return true;
     }
 
@@ -243,10 +254,10 @@ public final class EventController {
         boolean applied = true;
         if (shouldBeActive && !mod.isActive()) {
             mod.lang().logInfo("log.schedule.activating");
-            applied = activate(console);
+            applied = activate(console, ChristmasSeasonEvents.Cause.SCHEDULE);
         } else if (!shouldBeActive && mod.isActive() && mod.config().getBoolean("schedule.autoDeactivate", true)) {
             mod.lang().logInfo("log.schedule.deactivating");
-            applied = deactivate(console);
+            applied = deactivate(console, ChristmasSeasonEvents.Cause.SCHEDULE);
         }
         if (applied) mod.state().set(SCHEDULE_STATE, shouldBeActive);
     }

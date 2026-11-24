@@ -1,6 +1,7 @@
 package de.boondocksulfur.christmas.fabric.gift;
 
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
+import de.boondocksulfur.christmas.fabric.api.ChristmasSeasonEvents;
 import de.boondocksulfur.christmas.fabric.config.ConfigSection;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
 import de.boondocksulfur.christmas.fabric.util.LegacyText;
@@ -173,6 +174,7 @@ public final class AdventManager {
             player.sendSystemMessage(lang.get("advent.no-catch-up"));
             return;
         }
+        if (!ChristmasSeasonEvents.ALLOW_ADVENT_CLAIM.invoker().allowAdventClaim(player, day)) return;
         synchronized (this) {
             Set<Integer> mine = claims.computeIfAbsent(player.getUUID(), k -> new TreeSet<>());
             if (!mine.add(day)) {
