@@ -1,21 +1,33 @@
 package de.boondocksulfur.christmas.fabric;
 
+import de.boondocksulfur.christmas.fabric.biome.BiomeSnowManager;
 import de.boondocksulfur.christmas.fabric.cmd.XmasCommand;
 import de.boondocksulfur.christmas.fabric.config.YamlConfig;
 import de.boondocksulfur.christmas.fabric.data.Markers;
+import de.boondocksulfur.christmas.fabric.data.StateFile;
+import de.boondocksulfur.christmas.fabric.util.Worlds;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
 import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 
 /** Server entry point of the mod. */
 public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
@@ -28,8 +40,13 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final Path dataFolder = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID);
     private final TaskScheduler scheduler = new TaskScheduler();
     private final LanguageManager lang = new LanguageManager();
+    private final StateFile state = new StateFile(dataFolder.resolve("data").resolve("state.yml"));
+    private final BiomeSnowManager biomes = new BiomeSnowManager(this);
+    private final EventController events = new EventController(this);
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
+    /** Worlds are loaded and features may run. */
+    private volatile boolean started;
     private volatile boolean debugMode;
     private volatile boolean verboseDebugMode;
 
@@ -37,29 +54,106 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     public void onInitializeServer() {
         instance = this;
         Markers.register();
+        BiomeSnowManager.register();
 
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) ->
                 XmasCommand.register(dispatcher, this));
 
         ServerLifecycleEvents.SERVER_STARTING.register(this::onServerStarting);
+        ServerLifecycleEvents.SERVER_STARTED.register(this::onServerStarted);
         ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStopping);
         ServerTickEvents.END_SERVER_TICK.register(scheduler::tick);
+
+        ServerChunkEvents.CHUNK_LOAD.register((level, chunk, generated) -> biomes.onChunkLoad(level, chunk));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, srv) -> biomes.onPlayerQuit(handler.getPlayer().getUUID()));
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, blockState, blockEntity) -> {
+            if (level instanceof ServerLevel serverLevel) biomes.requestSurfaceRecheck(serverLevel, pos);
+        });
     }
 
     private void onServerStarting(MinecraftServer server) {
         this.server = server;
         scheduler.start();
+        state.load();
         try {
             reloadAll();
         } catch (IOException e) {
             LOGGER.error("Could not load the configuration", e);
         }
+    }
+
+    private void onServerStarted(MinecraftServer server) {
+        for (String entry : Worlds.snowWorldEntries(config)) {
+            if (Worlds.find(server, entry) == null) lang.logWarning("log.config.world-not-found", entry);
+        }
+        performStartupChecks();
+        started = true;
+        if (isActive()) startFeatures();
         LOGGER.info("ChristmasSeason {} ready", version());
     }
 
     private void onServerStopping(MinecraftServer server) {
+        started = false;
+        biomes.shutdown();
         scheduler.shutdown(10);
         this.server = null;
+    }
+
+    /** Starts every feature manager (event active). */
+    public void startFeatures() {
+        biomes.start();
+    }
+
+    /**
+     * Stops every feature manager.
+     *
+     * @param closeDatabase {@code false} keeps the snapshot database open for a following restore
+     */
+    public void stopFeatures(boolean closeDatabase) {
+        biomes.stop(closeDatabase);
+    }
+
+    /** Warns about an active event without database, a corrupt database or an unfinished restore. */
+    private void performStartupChecks() {
+        Path dbFile = biomes.databaseFile();
+        boolean active = isActive();
+        if (active && !Files.exists(dbFile) && config.getBoolean("biome.enableSnapshot", true)) {
+            lang.logWarning("log.startup.separator");
+            lang.logWarning("log.startup.active-without-db-1");
+            lang.logWarning("log.startup.active-without-db-2");
+            lang.logWarning("log.startup.active-without-db-3");
+            lang.logWarning("log.startup.separator");
+        }
+        if (Files.exists(dbFile)) scheduler.runAsync(() -> checkDatabase(dbFile, active));
+    }
+
+    private void checkDatabase(Path dbFile, boolean active) {
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            try (ResultSet rs = stmt.executeQuery("PRAGMA integrity_check")) {
+                if (rs.next() && !"ok".equalsIgnoreCase(rs.getString(1))) {
+                    lang.logError("log.startup.separator");
+                    lang.logError("log.startup.db-corrupt-1");
+                    lang.logError("log.startup.db-corrupt-2", rs.getString(1));
+                    lang.logError("log.startup.db-corrupt-3");
+                    lang.logError("log.startup.separator");
+                } else {
+                    debug("Database integrity check: OK");
+                }
+            }
+            if (!active) {
+                try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM chunks")) {
+                    if (rs.next() && rs.getInt(1) > 0) {
+                        lang.logWarning("log.startup.separator");
+                        lang.logWarning("log.startup.restore-unfinished-1", rs.getInt(1));
+                        lang.logWarning("log.startup.restore-unfinished-2");
+                        lang.logWarning("log.startup.separator");
+                    }
+                }
+            }
+        } catch (Exception e) {
+            lang.logError("log.startup.db-check-failed", e.getMessage());
+        }
     }
 
     /**
@@ -77,6 +171,19 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         }
         config = loaded;
         lang.load(dataFolder, loaded.getString("language", "en"));
+        if (started) {
+            stopFeatures(true);
+            if (isActive()) startFeatures();
+        }
+    }
+
+    /** Event active flag, persisted in {@code data/state.yml}. */
+    public boolean isActive() {
+        return state.getBoolean("active", false);
+    }
+
+    public void setActive(boolean active) {
+        state.set("active", active);
     }
 
     public static ChristmasSeasonMod get() {
@@ -105,6 +212,14 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         return scheduler;
     }
 
+    public BiomeSnowManager biomes() {
+        return biomes;
+    }
+
+    public EventController events() {
+        return events;
+    }
+
     /** The running server, or {@code null} outside of a server session. */
     public MinecraftServer server() {
         return server;
@@ -124,5 +239,21 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public void setVerboseDebugMode(boolean verboseDebugMode) {
         this.verboseDebugMode = verboseDebugMode;
+        if (verboseDebugMode) this.debugMode = true; // verbose implies debug
+    }
+
+    /** Debug log, only printed while debug mode is on. */
+    public void debug(String message) {
+        if (debugMode) LOGGER.info("[DEBUG] {}", message);
+    }
+
+    /** Verbose debug log, only printed while verbose mode is on. */
+    public void verbose(String message) {
+        if (verboseDebugMode) LOGGER.info("[VERBOSE] {}", message);
+    }
+
+    /** Verbose debug log from a language key. */
+    public void verboseLang(String key, Object... args) {
+        if (verboseDebugMode) LOGGER.info("[VERBOSE] {}", lang.raw(key, args));
     }
 }

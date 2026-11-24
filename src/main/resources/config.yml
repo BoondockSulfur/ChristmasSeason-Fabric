@@ -1,6 +1,7 @@
 # ChristmasSeason configuration
-# Primary snow world (kept for compatibility) ...
-snowWorld: "world"
+# Primary snow world: dimension id (minecraft:overworld, minecraft:the_nether, ...) or the
+# Paper-style folder name (world, world_nether, world_the_end) ...
+snowWorld: "minecraft:overworld"
 # ... plus any number of additional snow worlds
 snowWorlds: []
 # Language: en, de, fr, es, pt_BR, pl, ru, nl, it

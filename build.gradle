@@ -22,6 +22,8 @@ dependencies {
     include "me.lucko:fabric-permissions-api:${project.permissions_api_version}"
     implementation "org.yaml:snakeyaml:${project.snakeyaml_version}"
     include "org.yaml:snakeyaml:${project.snakeyaml_version}"
+    implementation "org.xerial:sqlite-jdbc:${project.sqlite_version}"
+    include "org.xerial:sqlite-jdbc:${project.sqlite_version}"
 }
 
 processResources {

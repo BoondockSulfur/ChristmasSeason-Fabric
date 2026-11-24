@@ -4,8 +4,10 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
+import de.boondocksulfur.christmas.fabric.util.Worlds;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.server.level.ServerLevel;
 
 /** {@code /xmas} admin command. Further subcommands are added with the features they control. */
 public final class XmasCommand {
@@ -17,6 +19,9 @@ public final class XmasCommand {
         dispatcher.register(Commands.literal("xmas")
                 .requires(Perms.require(Perms.ADMIN))
                 .executes(ctx -> usage(ctx, mod))
+                .then(Commands.literal("on").executes(ctx -> mod.events().activate(ctx.getSource()) ? 1 : 0))
+                .then(Commands.literal("off").executes(ctx -> mod.events().deactivate(ctx.getSource()) ? 1 : 0))
+                .then(Commands.literal("status").executes(ctx -> status(ctx, mod)))
                 .then(Commands.literal("reload").executes(ctx -> reload(ctx, mod)))
                 .then(Commands.literal("debug")
                         .executes(ctx -> debug(ctx, mod, false))
@@ -28,8 +33,27 @@ public final class XmasCommand {
         return 1;
     }
 
+    private static int status(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod) {
+        LanguageManager lang = mod.lang();
+        CommandSourceStack source = ctx.getSource();
+        String on = lang.raw("command.status.active");
+        String off = lang.raw("command.status.inactive");
+        ServerLevel primary = Worlds.snowWorlds(source.getServer(), mod.config()).stream().findFirst().orElse(null);
+        boolean storm = primary != null && primary.isRaining();
+        lang.send(source, "command.status.message", mod.isActive() ? on : off, storm ? on : off);
+        lang.send(source, "command.status.worlds", String.join(", ", Worlds.snowWorldEntries(mod.config())));
+        int chunks = mod.biomes().getSnapshotChunkCount();
+        if (chunks >= 0) lang.send(source, "command.status.snapshot", chunks);
+        if (mod.biomes().isRestoring()) lang.send(source, "command.status.restoring", mod.biomes().getRestoreProgress());
+        return 1;
+    }
+
     private static int reload(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod) {
         LanguageManager lang = mod.lang();
+        if (mod.biomes().isRestoring()) {
+            lang.send(ctx.getSource(), "command.on.restore-running");
+            return 0;
+        }
         try {
             mod.reloadAll();
             lang.send(ctx.getSource(), "command.reload.success");

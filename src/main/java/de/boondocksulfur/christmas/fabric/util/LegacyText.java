@@ -33,8 +33,13 @@ public final class LegacyText {
                 result.append(Component.literal(segment.toString()).setStyle(style));
                 segment.setLength(0);
             }
-            // Legacy semantics: a colour resets bold, italic, ...; &r resets everything
-            style = style.applyLegacyFormat(format);
+            // Legacy semantics: a colour resets bold, italic, ...; &r resets everything. Unset
+            // flags stay null instead of false, so they are not sent with every segment.
+            char code = Character.toLowerCase(text.charAt(i + 1));
+            boolean colour = (code >= '0' && code <= '9') || (code >= 'a' && code <= 'f');
+            style = format == ChatFormatting.RESET ? Style.EMPTY
+                    : colour ? Style.EMPTY.withColor(format)
+                    : style.applyFormat(format);
             i++;
         }
         if (!segment.isEmpty()) {

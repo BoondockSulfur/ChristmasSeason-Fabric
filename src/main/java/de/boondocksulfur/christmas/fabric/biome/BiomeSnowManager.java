@@ -1,0 +1,1273 @@
+package de.boondocksulfur.christmas.fabric.biome;
+
+import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
+import de.boondocksulfur.christmas.fabric.config.ConfigSection;
+import de.boondocksulfur.christmas.fabric.util.LanguageManager;
+import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
+import de.boondocksulfur.christmas.fabric.util.Worlds;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static net.minecraft.world.level.block.Blocks.AIR;
+import static net.minecraft.world.level.block.Blocks.BLUE_ICE;
+import static net.minecraft.world.level.block.Blocks.ICE;
+import static net.minecraft.world.level.block.Blocks.PACKED_ICE;
+import static net.minecraft.world.level.block.Blocks.SNOW;
+import static net.minecraft.world.level.block.Blocks.WATER;
+
+/**
+ * Turns the surface biomes around players into the configured winter biome while the event
+ * is active and restores the originals from the SQLite snapshot on {@code /xmas off}.
+ *
+ * <p>Everything runs on the server thread. One timer collects the chunks around each player
+ * into per-player pending sets every interval and works off {@code perTickBudget} chunks per
+ * interval, spread over its ticks, nearest first, players in turn.
+ *
+ * <p>Biomes are stored in 4x4x4 cells; a chunk is rewritten with one
+ * {@link ChunkAccess#fillBiomesFromNoise} call and clients receive only a biome packet.
+ */
+public final class BiomeSnowManager {
+
+    /** Biome cell size in blocks. */
+    private static final int CELL = 4;
+    /** Clean-up looks this many blocks beyond the changed Y range (biome blur at the range border). */
+    private static final int CLEANUP_MARGIN = 8;
+    private static final int DEFAULT_MIN_CHANGE_Y = 50;
+    private static final int DEFAULT_MAX_CHANGE_Y = 200;
+    private static final int MAX_PROCESSED_CACHE = 5000;
+    private static final int MAX_BORDER_CACHE = 20000;
+    private static final long SNAPSHOT_WARNING_INTERVAL_MS = 30_000L;
+    /** Chunk loads kept in flight during a restore, as a multiple of the per-tick budget. */
+    private static final int LOADS_PER_BUDGET = 8;
+    /** Pending chunks further than this beyond the view distance move to the missed queue. */
+    private static final int PENDING_RANGE_MARGIN = 2;
+    private static final int MAX_MISSED = 20000;
+    private static final long RECHECK_DELAY_TICKS = 40L;
+    /** Cave biome cells reaching this close below the surface are converted like surface cells. */
+    private static final int CAVE_SURFACE_MARGIN = CELL;
+    private static final int ADAPTIVE_INTERVAL_TICKS = 40;
+    /** Strip of neighbour chunks that biome blur can reach. */
+    private static final int STRIP = 4;
+    private static final int[][] QUICK_SAMPLES = {{0, 0}, {15, 0}, {0, 15}, {15, 15}, {8, 8}, {0, 8}, {15, 8}, {8, 0}, {8, 15}};
+
+    /** Loads chunks for the restore; expires on its own if a removal is ever missed. */
+    private static final TicketType LOAD_TICKET = Registry.register(BuiltInRegistries.TICKET_TYPE,
+            Identifier.fromNamespaceAndPath(ChristmasSeasonMod.MOD_ID, "chunk_load"),
+            new TicketType(400L, TicketType.FLAG_LOADING));
+
+    private final ChristmasSeasonMod mod;
+    private final LanguageManager lang;
+    private final TaskScheduler scheduler;
+    private SnapshotDatabase db;
+
+    private TaskScheduler.Task bubbleTask;
+    private final Map<UUID, Set<ChunkKey>> playerPending = new HashMap<>();
+    private int playerTurn;
+
+    /** Chunks already converted; bounded, the oldest entries are re-checked later. */
+    private final Set<ChunkKey> processed = new LinkedHashSet<>();
+    /** Chunks set manually via {@code /xmas biome set}; never overwritten by the bubble. */
+    private final Set<ChunkKey> manual = new HashSet<>();
+    /** Y layout of chunks known to have a snapshot (saves a query per visit). */
+    private final Map<ChunkKey, Snapshot.Layout> knownLayouts = new HashMap<>();
+    /** Neighbour chunks whose pre-event surface masks are already stored. */
+    private final Set<ChunkKey> borderRecorded = new HashSet<>();
+    /** Chunks a player left behind unconverted; they move to {@link #missedReady} once loaded. */
+    private final Set<ChunkKey> missed = new LinkedHashSet<>();
+    /** Loaded missed chunks, converted with the budget the players leave unused. */
+    private final Set<ChunkKey> missedReady = new LinkedHashSet<>();
+    /** Chunks with a pending re-check after blocks above a cave biome were removed. */
+    private final Set<ChunkKey> recheckScheduled = new HashSet<>();
+
+    private volatile boolean restoreRunning;
+    private ResourceKey<Biome> targetKey = Biomes.SNOWY_PLAINS;
+    private Holder<Biome> target;
+    /** The snapshot database should be available but could not be opened: nothing may be converted. */
+    private boolean snapshotUnavailable;
+    private long lastSnapshotWarning;
+    private int budgetMultiplier = 1;
+
+    private volatile int restoreTotal, restoreFinished, restoreErrors;
+
+    public BiomeSnowManager(ChristmasSeasonMod mod) {
+        this.mod = mod;
+        this.lang = mod.lang();
+        this.scheduler = mod.scheduler();
+    }
+
+    /** Forces class loading so the ticket type is registered during mod init. */
+    public static void register() {
+    }
+
+    private record ChunkKey(String world, int x, int z) {
+    }
+
+    // -------------------------------------------------------------- lifecycle
+
+    /** Opens the database and starts the bubble timer if the event is active. */
+    public void start() {
+        stop(true);
+        snapshotUnavailable = false;
+        MinecraftServer server = mod.server();
+        if (server == null || !mod.isActive() || !config().getBoolean("biome.enabled", true)) return;
+        mod.debug("BiomeSnowManager.start()");
+
+        String name = config().getString("biome.target", "SNOWY_PLAINS");
+        Holder.Reference<Biome> resolved = BiomeRules.byName(server.overworld(), name).orElse(null);
+        if (resolved == null) {
+            lang.logWarning("log.config.unknown-target-biome", name);
+            resolved = server.overworld().registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
+                    .getOrThrow(Biomes.SNOWY_PLAINS);
+        }
+        target = resolved;
+        targetKey = resolved.key();
+
+        if (config().getBoolean("biome.enableSnapshot", true)) {
+            SnapshotDatabase database = new SnapshotDatabase(databaseFile(), lang);
+            try {
+                database.open();
+                db = database;
+                lang.logInfo("log.biome.database-ready");
+            } catch (SQLException e) {
+                lang.logError("log.biome.error-opening-database", e.getMessage());
+                lang.logError("log.biome.snapshot-system-disabled");
+                snapshotUnavailable = true;
+                return;
+            }
+        } else {
+            lang.logInfo("log.biome.system-disabled-config");
+        }
+        startBubbleTask();
+    }
+
+    /**
+     * Stops the timer and clears the caches.
+     *
+     * @param closeDatabase {@code false} keeps the database open ({@code /xmas off} still needs it)
+     */
+    public void stop(boolean closeDatabase) {
+        if (bubbleTask != null) {
+            bubbleTask.cancel();
+            bubbleTask = null;
+        }
+        playerPending.clear();
+        clearCaches();
+        budgetMultiplier = 1;
+        if (closeDatabase && db != null && !restoreRunning) {
+            db.close();
+            db = null;
+        }
+    }
+
+    /**
+     * Server stop: closes the database even during a restore. Chunks not restored yet stay in
+     * the database and are picked up by the next {@code /xmas off}.
+     */
+    public void shutdown() {
+        stop(false);
+        if (db != null) {
+            db.close();
+            db = null;
+        }
+        restoreRunning = false;
+    }
+
+    /** True if chunks may be converted right now. */
+    public boolean isConversionAllowed() {
+        return mod.isActive() && !restoreRunning && !snapshotUnavailable
+                && config().getBoolean("biome.enabled", true) && target != null;
+    }
+
+    public boolean isRestoring() {
+        return restoreRunning;
+    }
+
+    public Path databaseFile() {
+        return mod.dataFolder().resolve("biome-snapshot.db");
+    }
+
+    private ConfigSection config() {
+        return mod.config();
+    }
+
+    private void clearCaches() {
+        processed.clear();
+        manual.clear();
+        knownLayouts.clear();
+        borderRecorded.clear();
+        missed.clear();
+        missedReady.clear();
+        recheckScheduled.clear();
+    }
+
+    // ---------------------------------------------------------- bubble
+
+    /**
+     * One timer, running every tick. Every {@code tickIntervalTicks} it collects the chunks
+     * around each player; in between it converts {@code perTickBudget} chunks per interval,
+     * spread over the ticks, so no single tick converts a whole batch.
+     */
+    private void startBubbleTask() {
+        if (!config().getBoolean("biome.playerBubble.enabled", true)) return;
+        final int period = Math.max(5, config().getInt("biome.playerBubble.tickIntervalTicks", 10));
+        final int baseBudget = Math.max(1, config().getInt("biome.playerBubble.perTickBudget", 8));
+        final int[] tick = {0};
+        final double[] credit = {0.0};
+
+        bubbleTask = scheduler.runTimer(40L, 1L, () -> {
+            if (tick[0] % ADAPTIVE_INTERVAL_TICKS == 0) updateBudgetMultiplier();
+            int budget = baseBudget * budgetMultiplier;
+            if (tick[0]++ % period == 0) {
+                for (ServerLevel level : snowWorlds()) {
+                    for (ServerPlayer player : level.players()) {
+                        if (!player.isRemoved()) collectAroundPlayer(player, level);
+                    }
+                }
+            }
+            credit[0] = Math.min(budget, credit[0] + (double) budget / period);
+            int allowed = (int) credit[0];
+            if (allowed == 0) return;
+            int done = processPendingChunks(allowed);
+            // Nothing left to do: do not save up credit for a burst later
+            credit[0] = done < allowed ? 0.0 : credit[0] - done;
+        });
+    }
+
+    private List<ServerLevel> snowWorlds() {
+        MinecraftServer server = mod.server();
+        return server == null ? List.of() : Worlds.snowWorlds(server, config());
+    }
+
+    private boolean isSnowWorld(ServerLevel level) {
+        MinecraftServer server = mod.server();
+        return server != null && level != null && Worlds.isSnowWorld(server, config(), level);
+    }
+
+    private ServerLevel level(String id) {
+        MinecraftServer server = mod.server();
+        return server == null ? null : Worlds.find(server, id);
+    }
+
+    /** Adds the unprocessed chunks in the radius around a player to their pending set. */
+    private void collectAroundPlayer(ServerPlayer player, ServerLevel level) {
+        int r = Math.max(0, config().getInt("biome.playerBubble.radiusChunks", 2));
+        ChunkPos center = player.chunkPosition();
+        String world = Worlds.id(level);
+        Set<ChunkKey> pending = playerPending.computeIfAbsent(player.getUUID(), k -> new HashSet<>());
+
+        // Moving players add chunks faster than the budget converts them; what they left behind
+        // goes to the missed queue and is converted once it is loaded and budget is free
+        int keepRange = mod.server().getPlayerList().getViewDistance() + PENDING_RANGE_MARGIN;
+        Iterator<ChunkKey> it = pending.iterator();
+        while (it.hasNext()) {
+            ChunkKey k = it.next();
+            if (!k.world.equals(world) || Math.max(Math.abs(k.x - center.x()), Math.abs(k.z - center.z())) > keepRange) {
+                it.remove();
+                markMissed(level(k.world), k);
+            }
+        }
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dz = -r; dz <= r; dz++) {
+                ChunkKey key = new ChunkKey(world, center.x() + dx, center.z() + dz);
+                if (!processed.contains(key) && !manual.contains(key)) pending.add(key);
+            }
+        }
+    }
+
+    /**
+     * Converts up to {@code allowed} pending chunks. Players take turns, each turn takes the
+     * chunk nearest to that player. Unused budget works off missed chunks that are loaded again.
+     *
+     * @return number of chunks converted
+     */
+    private int processPendingChunks(int allowed) {
+        List<ServerPlayer> players = new ArrayList<>();
+        for (ServerLevel level : snowWorlds()) players.addAll(level.players());
+
+        int done = 0;
+        int emptyTurns = 0;
+        while (done < allowed && emptyTurns < players.size()) {
+            ServerPlayer player = players.get(Math.floorMod(playerTurn++, players.size()));
+            ChunkKey key = pollNearest(player);
+            if (key == null) {
+                emptyTurns++;
+                continue;
+            }
+            emptyTurns = 0;
+            if (processed.contains(key) || manual.contains(key)) continue;
+            ServerLevel level = player.level();
+            if (!key.world.equals(Worlds.id(level)) || level.getChunkSource().getChunkNow(key.x, key.z) == null) {
+                markMissed(level(key.world), key);
+                continue;
+            }
+            processChunkAt(level, key.x, key.z);
+            done++;
+        }
+
+        while (done < allowed) {
+            ChunkKey key = pollMissedReady();
+            if (key == null) break;
+            ServerLevel level = level(key.world);
+            if (level == null || !isSnowWorld(level) || processed.contains(key) || manual.contains(key)) continue;
+            if (level.getChunkSource().getChunkNow(key.x, key.z) == null) {
+                markMissed(level, key);
+                continue;
+            }
+            processChunkAt(level, key.x, key.z);
+            done++;
+        }
+        return done;
+    }
+
+    private ChunkKey pollNearest(ServerPlayer player) {
+        Set<ChunkKey> pending = playerPending.get(player.getUUID());
+        if (pending == null || pending.isEmpty()) return null;
+        ChunkPos center = player.chunkPosition();
+        ChunkKey nearest = null;
+        long best = Long.MAX_VALUE;
+        for (ChunkKey k : pending) {
+            long dx = k.x - center.x(), dz = k.z - center.z();
+            long d = dx * dx + dz * dz;
+            if (d < best) {
+                best = d;
+                nearest = k;
+            }
+        }
+        if (nearest != null) pending.remove(nearest);
+        return nearest;
+    }
+
+    /** A chunk finished loading: missed chunks become ready, chunks near a player are queued. */
+    public void onChunkLoad(ServerLevel level, LevelChunk chunk) {
+        if (!isConversionAllowed() || !config().getBoolean("biome.playerBubble.enabled", true)) return;
+        if (!isSnowWorld(level)) return;
+        ChunkPos pos = chunk.getPos();
+        ChunkKey key = new ChunkKey(Worlds.id(level), pos.x(), pos.z());
+        if (processed.contains(key) || manual.contains(key)) return;
+        if (missed.remove(key)) {
+            addBounded(missedReady, key);
+            return;
+        }
+        int r = Math.max(0, config().getInt("biome.playerBubble.radiusChunks", 2));
+        for (ServerPlayer player : level.players()) {
+            ChunkPos p = player.chunkPosition();
+            if (Math.abs(p.x() - pos.x()) <= r && Math.abs(p.z() - pos.z()) <= r) {
+                playerPending.computeIfAbsent(player.getUUID(), k -> new HashSet<>()).add(key);
+                return;
+            }
+        }
+    }
+
+    /** A player left: their pending chunks wait in the missed queue. */
+    public void onPlayerQuit(UUID player) {
+        Set<ChunkKey> pending = playerPending.remove(player);
+        if (pending == null || !mod.isActive()) return;
+        for (ChunkKey k : pending) markMissed(level(k.world), k);
+    }
+
+    private void markMissed(ServerLevel level, ChunkKey key) {
+        if (level == null || !isSnowWorld(level)) return;
+        if (processed.contains(key) || manual.contains(key)) return;
+        if (level.getChunkSource().getChunkNow(key.x, key.z) != null) {
+            missed.remove(key);
+            addBounded(missedReady, key);
+        } else {
+            addBounded(missed, key);
+        }
+    }
+
+    private static void addBounded(Set<ChunkKey> queue, ChunkKey key) {
+        if (!queue.contains(key) && queue.size() >= MAX_MISSED) {
+            Iterator<ChunkKey> it = queue.iterator();
+            it.next();
+            it.remove();
+        }
+        queue.add(key);
+    }
+
+    private ChunkKey pollMissedReady() {
+        Iterator<ChunkKey> it = missedReady.iterator();
+        if (!it.hasNext()) return null;
+        ChunkKey key = it.next();
+        it.remove();
+        return key;
+    }
+
+    /**
+     * {@code biome.playerBubble.adaptiveBudget}: raises the budget multiplier step by step while
+     * the average tick time stays well below the target and falls back as soon as it is exceeded.
+     */
+    private void updateBudgetMultiplier() {
+        if (!config().getBoolean("biome.playerBubble.adaptiveBudget.enabled", false)) {
+            budgetMultiplier = 1;
+            return;
+        }
+        int max = Math.max(1, Math.min(10, config().getInt("biome.playerBubble.adaptiveBudget.maxMultiplier", 3)));
+        double targetMspt = Math.max(5.0, config().getDouble("biome.playerBubble.adaptiveBudget.targetMspt", 30.0));
+        double mspt = mod.server().getAverageTickTimeNanos() / 1_000_000.0;
+        int current = Math.min(budgetMultiplier, max);
+        if (mspt > targetMspt) current = 1;
+        else if (mspt < targetMspt * 0.75 && current < max) current++;
+        if (current != budgetMultiplier) {
+            mod.verbose("Adaptive budget: x" + current + " (mspt " + String.format(Locale.ROOT, "%.1f", mspt) + ")");
+        }
+        budgetMultiplier = current;
+    }
+
+    // ---------------------------------------------------------- conversion
+
+    /** Snapshots and converts one loaded chunk. */
+    private void processChunkAt(ServerLevel level, int chunkX, int chunkZ) {
+        if (!isConversionAllowed()) return;
+        ChunkKey key = new ChunkKey(Worlds.id(level), chunkX, chunkZ);
+        if (processed.contains(key) || manual.contains(key)) return;
+        LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+        if (chunk == null) return;
+
+        if (isExcluded(level, chunkX, chunkZ)) {
+            markProcessed(key);
+            mod.verbose("Chunk " + chunkX + "," + chunkZ + " excluded from biome changes");
+            return;
+        }
+
+        // Without a snapshot the original biome would be lost; the chunk stays unprocessed
+        Snapshot.Layout layout = snapshotIfAbsent(level, chunk, key);
+        if (layout == null) return;
+        int[] range = applicableRange(level, layout);
+        if (range != null && applyBiomes(chunk, layout, range, true)) {
+            placeInstantSnow(level, chunk, range);
+            refreshBiomes(level, chunk);
+        }
+        markProcessed(key);
+    }
+
+    private void markProcessed(ChunkKey key) {
+        processed.add(key);
+        missed.remove(key);
+        missedReady.remove(key);
+        if (processed.size() > MAX_PROCESSED_CACHE) {
+            // Drop the oldest 20%; evicted chunks are simply re-checked (cheap: nine samples)
+            Iterator<ChunkKey> it = processed.iterator();
+            for (int i = 0; i < MAX_PROCESSED_CACHE / 5 && it.hasNext(); i++) {
+                it.next();
+                it.remove();
+            }
+        }
+    }
+
+    /**
+     * Sets the target biome on every allowed cell of the chunk on the snapshot's layers inside
+     * {@code range}. Cave biomes only change where they reach the surface.
+     *
+     * @param quickCheck skip the chunk when nine surface samples already show the target biome
+     * @return {@code true} if anything changed
+     */
+    private boolean applyBiomes(ChunkAccess chunk, Snapshot.Layout layout, int[] range, boolean quickCheck) {
+        int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        if (quickCheck) {
+            int matching = 0;
+            for (int[] s : QUICK_SAMPLES) {
+                int surface = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, s[0], s[1]);
+                int y = Math.max(range[0], Math.min(surface, range[1] - 1));
+                if (chunk.getNoiseBiome(QuartPos.fromBlock(bx + s[0]), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + s[1])).is(targetKey)) {
+                    matching++;
+                }
+            }
+            if (matching == QUICK_SAMPLES.length) return false;
+        }
+
+        Map<Long, Holder<Biome>> changes = new HashMap<>();
+        for (int cx = 0; cx < 16; cx += CELL) {
+            for (int cz = 0; cz < 16; cz += CELL) {
+                int qx = QuartPos.fromBlock(bx + cx), qz = QuartPos.fromBlock(bz + cz);
+                int caveFloor = Integer.MIN_VALUE;
+                for (int layer = 0; layer < layout.layers(); layer++) {
+                    int y = layout.yStart() + layer * layout.yStep();
+                    if (y < range[0] || y >= range[1]) continue;
+                    int qy = QuartPos.fromBlock(y);
+                    Holder<Biome> current = chunk.getNoiseBiome(qx, qy, qz);
+                    if (current.is(targetKey)) continue;
+                    boolean allowed;
+                    if (BiomeRules.isCave(current)) {
+                        if (caveFloor == Integer.MIN_VALUE) caveFloor = caveFloorY(chunk, cx, cz);
+                        allowed = QuartPos.toBlock(qy) + CELL - 1 >= caveFloor;
+                    } else {
+                        allowed = BiomeRules.isAllowedToChange(current);
+                    }
+                    if (allowed) changes.put(cellKey(qx, qy, qz), target);
+                }
+            }
+        }
+        return writeBiomes(chunk, changes);
+    }
+
+    /** Rewrites the given cells; all other cells keep their biome. */
+    private static boolean writeBiomes(ChunkAccess chunk, Map<Long, Holder<Biome>> changes) {
+        if (changes.isEmpty()) return false;
+        chunk.fillBiomesFromNoise((qx, qy, qz) -> {
+            Holder<Biome> changed = changes.get(cellKey(qx, qy, qz));
+            // The section being rebuilt still answers reads with its old biomes
+            return changed != null ? changed : chunk.getNoiseBiome(qx, qy, qz);
+        });
+        chunk.markUnsaved();
+        return true;
+    }
+
+    private static long cellKey(int qx, int qy, int qz) {
+        return ((long) (qx & 0x3FFFFF) << 42) | ((long) (qy & 0xFFFFF) << 22) | (qz & 0x3FFFFF);
+    }
+
+    /** Lowest Y a cave cell must reach to count as surface: lowest terrain of its 4x4 columns minus the margin. */
+    private static int caveFloorY(ChunkAccess chunk, int cellX, int cellZ) {
+        int lowest = Integer.MAX_VALUE;
+        for (int dx = 0; dx < CELL; dx++) {
+            for (int dz = 0; dz < CELL; dz++) {
+                lowest = Math.min(lowest, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, cellX + dx, cellZ + dz));
+            }
+        }
+        return lowest - CAVE_SURFACE_MARGIN;
+    }
+
+    /** Sends the new biomes to players that have the chunk loaded. */
+    private void refreshBiomes(ServerLevel level, ChunkAccess chunk) {
+        if (!config().getBoolean("biome.playerBubble.refreshClient", true)) return;
+        var chunkMap = level.getChunkSource().chunkMap;
+        if (chunkMap.getPlayers(chunk.getPos(), false).isEmpty()) return;
+        chunkMap.resendBiomesForChunks(List.of(chunk));
+    }
+
+    /**
+     * Covers the chunk surface with snow layers and freezes still water right away
+     * ({@code biome.instantSnow.*}). The restore removes these blocks again where the
+     * original biome is not snowy.
+     */
+    private void placeInstantSnow(ServerLevel level, LevelChunk chunk, int[] range) {
+        if (!config().getBoolean("biome.instantSnow.enabled", false)) return;
+        double coverage = Math.max(0.0, Math.min(1.0, config().getDouble("biome.instantSnow.coverage", 0.8)));
+        boolean freezeWater = config().getBoolean("biome.instantSnow.freezeWater", true);
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int placed = 0;
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+                // Only inside the range the snapshot covers, so the restore finds these blocks again
+                if (y < range[0] || y >= range[1]) continue;
+                pos.set(bx + x, y, bz + z);
+                BlockState top = chunk.getBlockState(pos);
+                if (top.is(WATER)) {
+                    if (freezeWater && top.getFluidState().isSource()) {
+                        level.setBlock(pos, ICE.defaultBlockState(), Block.UPDATE_CLIENTS);
+                        placed++;
+                    }
+                    continue;
+                }
+                if (!top.isSolidRender() || top.is(ICE) || top.is(PACKED_ICE) || top.is(BLUE_ICE)) continue;
+                pos.setY(y + 1);
+                if (!chunk.getBlockState(pos).isAir() || random.nextDouble() > coverage) continue;
+                level.setBlock(pos, SNOW.defaultBlockState(), Block.UPDATE_CLIENTS);
+                placed++;
+            }
+        }
+        if (placed > 0) mod.verbose("Instant snow: " + placed + " blocks in chunk " + chunk.getPos().x() + "," + chunk.getPos().z());
+    }
+
+    // ---------------------------------------------------------- snapshot
+
+    /** Lowest Y whose biome is changed (config, clamped to the world). */
+    public int minChangeY(ServerLevel level) {
+        int value = config().getInt("biome.changeMinY", DEFAULT_MIN_CHANGE_Y);
+        return Math.max(level.getMinY(), Math.min(value, level.getMaxY() + 1 - CELL));
+    }
+
+    /** Exclusive upper Y bound of biome changes (config, clamped to the world). */
+    public int maxChangeY(ServerLevel level) {
+        int value = config().getInt("biome.changeMaxY", DEFAULT_MAX_CHANGE_Y);
+        return Math.max(minChangeY(level) + CELL, Math.min(value, level.getMaxY() + 1));
+    }
+
+    /** Y layout the current config would snapshot for this world. */
+    private Snapshot.Layout configLayout(ServerLevel level) {
+        int minY = minChangeY(level);
+        int maxY = maxChangeY(level);
+        // Stored as one byte in the snapshot header
+        int step = Math.max(1, Math.min(64, config().getInt("biome.verticalStep", CELL)));
+        int layers = (Math.min(maxY, level.getMaxY()) - minY) / step + 1;
+        return new Snapshot.Layout(minY, step, Math.max(1, layers));
+    }
+
+    /**
+     * Y range that may be converted: the configured range limited to the layers the chunk's
+     * snapshot covers, so a config change never converts cells the restore could not reset.
+     *
+     * @return {fromY, toYExclusive}, or {@code null} if the ranges do not overlap
+     */
+    private int[] applicableRange(ServerLevel level, Snapshot.Layout layout) {
+        int lo = Math.max(layout.yStart(), minChangeY(level));
+        int hi = Math.min(layout.topLayerY() + 1, maxChangeY(level));
+        return lo < hi ? new int[]{lo, hi} : null;
+    }
+
+    /**
+     * Stores the original biomes of a chunk unless a snapshot already exists.
+     *
+     * @return the layout of the chunk's snapshot, the config layout when snapshots are disabled,
+     *         or {@code null} if no snapshot could be stored (the chunk must not be converted then)
+     */
+    private Snapshot.Layout snapshotIfAbsent(ServerLevel level, LevelChunk chunk, ChunkKey key) {
+        SnapshotDatabase database = db;
+        if (database == null) {
+            return config().getBoolean("biome.enableSnapshot", true) ? null : configLayout(level);
+        }
+        if (!database.isOpen()) return null;
+        Snapshot.Layout known = knownLayouts.get(key);
+        if (known != null) return known;
+
+        try {
+            Snapshot.Layout stored = database.loadLayout(key.world, key.x, key.z);
+            if (stored != null) {
+                knownLayouts.put(key, stored);
+                return stored;
+            }
+            mod.verboseLang("log.debug.snapshot.creating", key.x, key.z);
+
+            Snapshot.Layout layout = configLayout(level);
+            int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+            String[][] cells = new String[layout.layers()][16];
+            for (int layer = 0; layer < layout.layers(); layer++) {
+                int qy = QuartPos.fromBlock(layout.yStart() + layer * layout.yStep());
+                for (int cx = 0; cx < 16; cx += CELL) {
+                    for (int cz = 0; cz < 16; cz += CELL) {
+                        Holder<Biome> biome = chunk.getNoiseBiome(QuartPos.fromBlock(bx + cx), qy, QuartPos.fromBlock(bz + cz));
+                        cells[layer][Snapshot.cell(cx, cz)] = BiomeRules.key(biome);
+                    }
+                }
+            }
+
+            // Columns that already carry a snow layer or ice existed before the event and are kept
+            byte[][] masks = surfaceMasks(level, chunk);
+            clearSpillStrips(database, key, null, masks);
+
+            database.saveChunk(key.world, key.x, key.z, new Snapshot(cells, layout.yStart(), layout.yStep(), masks[0], masks[1]));
+            knownLayouts.put(key, layout);
+            // Only on the first conversion: later visits could already see snow that spilled over
+            recordNeighbourMasks(database, level, key);
+            mod.verboseLang("log.debug.snapshot.saved", key.x, key.z, layout.layers());
+            return layout;
+        } catch (SQLException | RuntimeException e) {
+            long now = System.currentTimeMillis();
+            if (now - lastSnapshotWarning >= SNAPSHOT_WARNING_INTERVAL_MS) {
+                lastSnapshotWarning = now;
+                lang.logWarning("log.biome.error-saving-snapshot", e.getMessage());
+            }
+            return null;
+        }
+    }
+
+    /** Columns of a loaded chunk that carry a snow layer / ice on the surface right now. */
+    private static byte[][] surfaceMasks(ServerLevel level, LevelChunk chunk) {
+        byte[] snow = new byte[Snapshot.MASK_BYTES];
+        byte[] ice = new byte[Snapshot.MASK_BYTES];
+        int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                pos.set(bx + x, chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z), bz + z);
+                BlockState top = chunk.getBlockState(pos);
+                if (top.is(SNOW)) {
+                    Snapshot.setBit(snow, x, z);
+                    top = chunk.getBlockState(pos.move(0, -1, 0));
+                }
+                if (top.is(ICE)) Snapshot.setBit(ice, x, z);
+            }
+        }
+        return new byte[][]{snow, ice};
+    }
+
+    /**
+     * Snow or ice in the strip next to a neighbour that is already converted may come from the
+     * event (biome blur), so it is not recorded as pre-existing. {@code ignore} is a neighbour
+     * that must not count as converted yet.
+     */
+    private void clearSpillStrips(SnapshotDatabase database, ChunkKey chunk, ChunkKey ignore, byte[][] masks) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                ChunkKey nk = new ChunkKey(chunk.world, chunk.x + dx, chunk.z + dz);
+                if (nk.equals(ignore) || !isConverted(database, nk)) continue;
+                int fromX = dx > 0 ? 16 - STRIP : 0, toX = dx < 0 ? STRIP : 16;
+                int fromZ = dz > 0 ? 16 - STRIP : 0, toZ = dz < 0 ? STRIP : 16;
+                for (int x = fromX; x < toX; x++) {
+                    for (int z = fromZ; z < toZ; z++) {
+                        Snapshot.clearBit(masks[0], x, z);
+                        Snapshot.clearBit(masks[1], x, z);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean isConverted(SnapshotDatabase database, ChunkKey key) {
+        if (knownLayouts.containsKey(key)) return true;
+        try {
+            return database.hasChunk(key.world, key.x, key.z);
+        } catch (SQLException e) {
+            return true; // unknown: rather clean up a natural snow layer than keep event snow
+        }
+    }
+
+    /**
+     * Stores the surface masks of the loaded, not yet converted neighbours of a chunk that is
+     * converted for the first time, before its winter biome can spill snow over the border.
+     */
+    private void recordNeighbourMasks(SnapshotDatabase database, ServerLevel level, ChunkKey chunk) {
+        if (borderRecorded.size() > MAX_BORDER_CACHE) borderRecorded.clear(); // the database ignores duplicates
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                ChunkKey nk = new ChunkKey(chunk.world, chunk.x + dx, chunk.z + dz);
+                if (borderRecorded.contains(nk) || knownLayouts.containsKey(nk)) continue;
+                LevelChunk neighbour = level.getChunkSource().getChunkNow(nk.x, nk.z);
+                if (neighbour == null) continue;
+                try {
+                    if (!database.hasChunk(nk.world, nk.x, nk.z)) {
+                        byte[][] masks = surfaceMasks(level, neighbour);
+                        // The chunk converted right now has not spilled anything yet
+                        clearSpillStrips(database, nk, chunk, masks);
+                        database.saveBorderMasks(nk.world, nk.x, nk.z, masks[0], masks[1]);
+                    }
+                    borderRecorded.add(nk);
+                } catch (SQLException e) {
+                    mod.debug("Could not store border masks of " + nk.x + "," + nk.z + ": " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    /** Remembers a snow layer or ice block a player placed, so the restore leaves that column alone. */
+    public void markPlayerPlaced(ServerLevel level, BlockPos pos) {
+        SnapshotDatabase database = db;
+        if (database == null || !database.isOpen() || !mod.isActive() || !isSnowWorld(level)) return;
+        try {
+            database.markPlaced(Worlds.id(level), pos.getX(), pos.getZ());
+            mod.debug("Player placed snow/ice recorded at " + pos.getX() + "," + pos.getZ());
+        } catch (SQLException e) {
+            mod.debug("Could not record player placement: " + e.getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------- exclusions
+
+    /** Chunk touches one of the {@code biome.exclude.areas} rectangles. */
+    public boolean isExcluded(ServerLevel level, int chunkX, int chunkZ) {
+        int minX = chunkX << 4, minZ = chunkZ << 4, maxX = minX + 15, maxZ = minZ + 15;
+        for (Object entry : config().getList("biome.exclude.areas")) {
+            if (!(entry instanceof Map<?, ?> area)) continue;
+            Object world = area.get("world");
+            if (world != null && !Worlds.matches(mod.server(), level, String.valueOf(world))) continue;
+            int x1 = toInt(area.get("x1")), z1 = toInt(area.get("z1")), x2 = toInt(area.get("x2")), z2 = toInt(area.get("z2"));
+            if (maxX >= Math.min(x1, x2) && minX <= Math.max(x1, x2) && maxZ >= Math.min(z1, z2) && minZ <= Math.max(z1, z2)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int toInt(Object value) {
+        if (value instanceof Number n) return n.intValue();
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    // ---------------------------------------------------------- dig re-check
+
+    /**
+     * Blocks were removed: if a cave biome sits right there, the chunk is checked again a moment
+     * later, so a cave biome that is now open to the sky turns into the winter biome too.
+     */
+    public void requestSurfaceRecheck(ServerLevel level, BlockPos pos) {
+        if (!isConversionAllowed() || !isSnowWorld(level)) return;
+        int y = pos.getY();
+        if (y < minChangeY(level) - CELL || y >= maxChangeY(level)) return;
+        int qx = QuartPos.fromBlock(pos.getX()), qz = QuartPos.fromBlock(pos.getZ());
+        if (!BiomeRules.isCave(level.getNoiseBiome(qx, QuartPos.fromBlock(y), qz))
+                && !BiomeRules.isCave(level.getNoiseBiome(qx, QuartPos.fromBlock(y - CELL), qz))) {
+            return;
+        }
+        ChunkKey key = new ChunkKey(Worlds.id(level), pos.getX() >> 4, pos.getZ() >> 4);
+        if (manual.contains(key) || !recheckScheduled.add(key)) return;
+        scheduler.runLater(RECHECK_DELAY_TICKS, () -> {
+            recheckScheduled.remove(key);
+            recheckChunk(level, key);
+        });
+    }
+
+    /** Re-applies the winter biome to an already converted chunk (no quick check). */
+    private void recheckChunk(ServerLevel level, ChunkKey key) {
+        if (!isConversionAllowed() || manual.contains(key) || isExcluded(level, key.x, key.z)) return;
+        LevelChunk chunk = level.getChunkSource().getChunkNow(key.x, key.z);
+        if (chunk == null) return;
+        Snapshot.Layout layout = knownLayouts.get(key);
+        if (layout == null) {
+            SnapshotDatabase database = db;
+            if (database == null) {
+                if (config().getBoolean("biome.enableSnapshot", true)) return;
+                layout = configLayout(level);
+            } else {
+                if (!database.isOpen()) return;
+                try {
+                    layout = database.loadLayout(key.world, key.x, key.z);
+                } catch (SQLException e) {
+                    return;
+                }
+                // Not converted yet: the bubble takes care of it with a fresh snapshot
+                if (layout == null) return;
+                knownLayouts.put(key, layout);
+            }
+        }
+        int[] range = applicableRange(level, layout);
+        if (range != null && applyBiomes(chunk, layout, range, false)) {
+            mod.verbose("Chunk " + key.x + "," + key.z + " re-checked after digging: cave biome converted");
+            refreshBiomes(level, chunk);
+        }
+    }
+
+    // ---------------------------------------------------------- restore
+
+    /**
+     * Restores every snapshotted chunk in budgeted batches ({@code /xmas off}) and closes the
+     * database once all chunks are done. A closed database is opened first, so snapshots left
+     * by an interrupted restore are picked up again.
+     *
+     * @param beforeRestore  runs on a worker thread before the first chunk changes (may be {@code null})
+     * @param quietIfNothing no warnings when there is nothing to restore
+     */
+    public void restoreAll(int perTick, Runnable beforeRestore, boolean quietIfNothing) {
+        if (restoreRunning) {
+            lang.logWarning("log.biome.restore-already-running");
+            return;
+        }
+        restoreRunning = true;
+        if (db == null) {
+            db = openExistingDatabase();
+            if (db == null) {
+                restoreRunning = false;
+                if (quietIfNothing) return;
+                lang.logWarning("log.biome.restore-error-header");
+                lang.logWarning("log.biome.no-snapshot-available");
+                lang.logWarning("log.biome.snapshot-disabled-or-error");
+                lang.logWarning("log.biome.solution-enable-snapshot");
+                return;
+            }
+        }
+        clearCaches();
+        playerPending.clear();
+
+        final SnapshotDatabase database = db;
+        scheduler.supplyAsync(() -> {
+            if (beforeRestore != null) beforeRestore.run();
+            try {
+                return database.getAllChunks();
+            } catch (SQLException e) {
+                throw new IllegalStateException(e.getMessage(), e);
+            }
+        }).whenComplete((chunks, error) -> scheduler.runSync(() -> {
+            if (error != null) {
+                lang.logError("log.biome.error-retrieving-data", error.getMessage());
+                restoreRunning = false;
+                return;
+            }
+            runRestore(database, chunks, perTick, quietIfNothing);
+        }));
+    }
+
+    private void runRestore(SnapshotDatabase database, List<SnapshotDatabase.ChunkCoords> chunks, int perTick, boolean quietIfNothing) {
+        final int total = chunks.size();
+        if (total == 0) {
+            if (!quietIfNothing) {
+                lang.logInfo("log.biome.restore-start-header");
+                lang.logWarning("log.biome.snapshot-empty");
+                lang.logWarning("log.biome.snapshot-timing-question");
+                lang.logInfo("log.biome.separator-line");
+            }
+            finishDatabase(database, true);
+            return;
+        }
+        lang.logInfo("log.biome.restore-start-header");
+        lang.logInfo("log.biome.chunks-in-database", total);
+
+        final Set<ChunkKey> restoreSet = new HashSet<>();
+        for (SnapshotDatabase.ChunkCoords c : chunks) restoreSet.add(new ChunkKey(c.world(), c.x(), c.z()));
+        final int budget = Math.max(1, perTick);
+        final int maxLoading = budget * LOADS_PER_BUDGET;
+        final long start = System.currentTimeMillis();
+        final int[] state = new int[5]; // scheduled, finished, restored, errors, loading
+        restoreTotal = total;
+        restoreFinished = 0;
+        restoreErrors = 0;
+        lang.logInfo("log.biome.starting-restore", total);
+        lang.logInfo("log.biome.budget", budget);
+
+        final Runnable completionCheck = () -> {
+            restoreFinished = state[1];
+            restoreErrors = state[3];
+            if (state[1] < total) return;
+            lang.logInfo("log.biome.restore-complete-header");
+            lang.logInfo("log.biome.processed", total);
+            lang.logInfo("log.biome.restored-count", state[2]);
+            if (state[3] > 0) lang.logInfo("log.biome.error-count", state[3]);
+            lang.logInfo("log.biome.duration", (System.currentTimeMillis() - start) / 1000.0);
+            lang.logInfo("log.biome.separator-footer");
+            clearCaches();
+            // Restored chunks were deleted one by one; failed ones stay for the next '/xmas off'
+            if (state[3] > 0) lang.logWarning("log.biome.chunks-kept-for-retry", state[3]);
+            finishDatabase(database, state[3] == 0);
+        };
+
+        final TaskScheduler.Task[] task = new TaskScheduler.Task[1];
+        task[0] = scheduler.runTimer(1L, 1L, () -> {
+            int planned = 0;
+            while (planned < budget && state[0] < total && state[4] < maxLoading) {
+                SnapshotDatabase.ChunkCoords coords = chunks.get(state[0]++);
+                planned++;
+                ServerLevel level = level(coords.world());
+                Snapshot snapshot = null;
+                try {
+                    if (level == null) lang.logWarning("log.biome.world-not-found", coords.world());
+                    else snapshot = database.loadChunk(coords.world(), coords.x(), coords.z());
+                    if (level != null && snapshot == null) lang.logWarning("log.biome.chunk-data-not-in-db", coords.x(), coords.z());
+                } catch (SQLException e) {
+                    lang.logWarning("log.biome.chunk-error", coords.x(), coords.z(), e.getMessage());
+                }
+                if (snapshot == null) {
+                    state[3]++;
+                    state[1]++;
+                    completionCheck.run();
+                    continue;
+                }
+
+                final Snapshot snap = snapshot;
+                final ServerLevel lvl = level;
+                if (level.getChunkSource().getChunkNow(coords.x(), coords.z()) != null) {
+                    restoreOne(database, lvl, coords, snap, restoreSet, state, completionCheck);
+                } else {
+                    // Loading happens off the tick; the restore itself runs once the chunk is there
+                    state[4]++;
+                    ChunkPos pos = new ChunkPos(coords.x(), coords.z());
+                    level.getChunkSource().addTicketAndLoadWithRadius(LOAD_TICKET, pos, 0)
+                            .whenComplete((ignored, error) -> scheduler.runSync(() -> {
+                                state[4]--;
+                                try {
+                                    restoreOne(database, lvl, coords, snap, restoreSet, state, completionCheck);
+                                } finally {
+                                    lvl.getChunkSource().removeTicketWithRadius(LOAD_TICKET, pos, 0);
+                                }
+                            }));
+                }
+            }
+            if (planned > 0 && state[0] % 50 == 0 && state[0] < total) {
+                lang.logInfo("log.biome.restore-progress", state[0], total, state[2], state[3]);
+            }
+            if (state[0] >= total) task[0].cancel();
+        });
+    }
+
+    private void restoreOne(SnapshotDatabase database, ServerLevel level, SnapshotDatabase.ChunkCoords coords,
+                            Snapshot snapshot, Set<ChunkKey> restoreSet, int[] state, Runnable completionCheck) {
+        boolean success = false;
+        try {
+            LevelChunk chunk = level.getChunkSource().getChunkNow(coords.x(), coords.z());
+            if (chunk == null) {
+                lang.logWarning("log.biome.chunk-not-loaded-db", coords.x(), coords.z());
+            } else {
+                restoreChunkBiomes(level, chunk, snapshot);
+                removeWinterBlocks(database, level, chunk, snapshot);
+                cleanNeighbourBorders(database, level, coords, restoreSet, snapshot);
+                refreshBiomes(level, chunk);
+                success = true;
+            }
+        } catch (RuntimeException e) {
+            lang.logWarning("log.biome.error-restoring-chunk", coords.x(), coords.z(), e.getMessage());
+            if (mod.isDebugMode()) ChristmasSeasonMod.LOGGER.warn("Restore error", e);
+        }
+        if (success) {
+            state[2]++;
+            // Delete only after a successful restore, otherwise the chunk would never be retried
+            try {
+                database.deleteChunk(coords.world(), coords.x(), coords.z());
+            } catch (SQLException e) {
+                lang.logWarning("log.database.delete-chunk-error", e.getMessage());
+            }
+        } else {
+            state[3]++;
+            lang.logWarning("log.biome.chunk-not-restored", coords.x(), coords.z());
+        }
+        state[1]++;
+        completionCheck.run();
+    }
+
+    private void finishDatabase(SnapshotDatabase database, boolean compact) {
+        try {
+            if (compact) database.clearAll(); // already empty - just compacts the file
+        } catch (SQLException e) {
+            lang.logWarning("log.biome.error-clearing-db", e.getMessage());
+        }
+        database.close();
+        if (db == database) db = null;
+        restoreRunning = false;
+    }
+
+    private SnapshotDatabase openExistingDatabase() {
+        if (!Files.exists(databaseFile())) return null;
+        SnapshotDatabase database = new SnapshotDatabase(databaseFile(), lang);
+        try {
+            database.open();
+            return database;
+        } catch (SQLException e) {
+            lang.logError("log.biome.error-opening-database", e.getMessage());
+            return null;
+        }
+    }
+
+    /** Writes the original biomes back, using the layout stored in the snapshot. */
+    private void restoreChunkBiomes(ServerLevel level, ChunkAccess chunk, Snapshot snapshot) {
+        int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        Map<String, Holder<Biome>> resolved = new HashMap<>();
+        Map<Long, Holder<Biome>> changes = new HashMap<>();
+        for (int layer = 0; layer < snapshot.layers(); layer++) {
+            int qy = QuartPos.fromBlock(snapshot.yStart() + layer * snapshot.yStep());
+            for (int cx = 0; cx < 16; cx += CELL) {
+                for (int cz = 0; cz < 16; cz += CELL) {
+                    String key = snapshot.cells()[layer][Snapshot.cell(cx, cz)];
+                    Holder<Biome> biome = resolved.computeIfAbsent(key, k -> resolveStored(level, k));
+                    changes.putIfAbsent(cellKey(QuartPos.fromBlock(bx + cx), qy, QuartPos.fromBlock(bz + cz)), biome);
+                }
+            }
+        }
+        writeBiomes(chunk, changes);
+        mod.verboseLang("log.debug.restore.chunk", chunk.getPos().x(), chunk.getPos().z());
+    }
+
+    private Holder<Biome> resolveStored(ServerLevel level, String key) {
+        return BiomeRules.byKey(level, key).<Holder<Biome>>map(h -> h).orElseGet(() -> {
+            lang.logWarning("log.database.unknown-3d-biome", key);
+            return level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME).getOrThrow(Biomes.PLAINS);
+        });
+    }
+
+    /**
+     * Removes snow layers and thin ice that formed while the chunk was a winter biome, but only
+     * where the original biome is not naturally snowy/icy and the column did not already carry
+     * snow/ice before the event. Per column only the highest block (WORLD_SURFACE sees single
+     * snow layers) and the block below it are checked.
+     */
+    private void removeWinterBlocks(SnapshotDatabase database, ServerLevel level, LevelChunk chunk, Snapshot snapshot) {
+        boolean removeSnow = config().getBoolean("biome.restore.removeSnowLayers", true);
+        boolean removeIce = config().getBoolean("biome.restore.removeIce", true);
+        if (!removeSnow && !removeIce) return;
+
+        ChunkPos cp = chunk.getPos();
+        String world = Worlds.id(level);
+        int bx = cp.getMinBlockX(), bz = cp.getMinBlockZ();
+        int topLayerY = snapshot.yEnd() - snapshot.yStep();
+        // Snow above or below the changed range (plus a margin) is natural and stays
+        int minY = snapshot.yStart() - CLEANUP_MARGIN;
+        int maxY = snapshot.yEnd() + CLEANUP_MARGIN;
+        byte[] placed = placedMask(database, world, cp.x(), cp.z());
+        // Border masks are taken when the first neighbour converts, i.e. earlier than the chunk's
+        // own snapshot: a column only counts as snowy/icy before the event if both agree
+        byte[][] earlier = borderMasks(database, world, cp.x(), cp.z());
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int[] removed = new int[2];
+
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                int top = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                if (top < minY || top > maxY) continue;
+                String original = snapshot.biomeAt(x, z, Math.max(snapshot.yStart(), Math.min(top, topLayerY)));
+                if (original == null || Snapshot.isBitSet(placed, x, z)) continue;
+                boolean hadSnow = snapshot.hadSnow(x, z) && (earlier == null || Snapshot.isBitSet(earlier[0], x, z));
+                boolean hadIce = snapshot.hadIce(x, z) && (earlier == null || Snapshot.isBitSet(earlier[1], x, z));
+                pos.set(bx + x, top, bz + z);
+                cleanColumnTop(level, pos,
+                        removeSnow && !BiomeRules.isNaturallySnowy(original) && !hadSnow,
+                        removeIce && !BiomeRules.isNaturallyIcy(original) && !hadIce,
+                        removed);
+            }
+        }
+        if (removed[0] > 0 || removed[1] > 0) {
+            mod.debug("Chunk " + cp.x() + "," + cp.z() + ": removed " + removed[0] + " snow layers, " + removed[1] + " ice");
+        }
+    }
+
+    /** Cleans the top of one column: a snow layer (resetting snowy grass below) and plain ice. */
+    private static void cleanColumnTop(ServerLevel level, BlockPos.MutableBlockPos pos, boolean snow, boolean ice, int[] removed) {
+        BlockState state = level.getBlockState(pos);
+        // Only snow layers, never snow blocks (those are crafted/placed)
+        if (snow && state.is(SNOW)) {
+            level.setBlock(pos, AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            removed[0]++;
+            pos.move(0, -1, 0);
+            state = level.getBlockState(pos);
+            // Grass, podzol and mycelium keep a white 'snowy' top until updated - reset it
+            if (state.hasProperty(BlockStateProperties.SNOWY) && state.getValue(BlockStateProperties.SNOWY)) {
+                state = state.setValue(BlockStateProperties.SNOWY, false);
+                level.setBlock(pos, state, Block.UPDATE_CLIENTS);
+            }
+        }
+        // Only plain ice, never packed/blue ice (those are placed)
+        if (ice && state.is(ICE)) {
+            level.setBlock(pos, WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
+            removed[1]++;
+        }
+    }
+
+    /**
+     * Biome blur lets snow fall on the outer blocks of chunks that were never converted. After a
+     * chunk is restored, the four-block strips of every loaded neighbour outside the restore are
+     * cleaned as well, judged by their current biome and limited to the restored Y range.
+     */
+    private void cleanNeighbourBorders(SnapshotDatabase database, ServerLevel level, SnapshotDatabase.ChunkCoords chunk,
+                                       Set<ChunkKey> restoreSet, Snapshot snapshot) {
+        boolean removeSnow = config().getBoolean("biome.restore.removeSnowLayers", true);
+        boolean removeIce = config().getBoolean("biome.restore.removeIce", true);
+        if (!removeSnow && !removeIce) return;
+        int minY = snapshot.yStart() - CLEANUP_MARGIN;
+        int maxY = snapshot.yEnd() + CLEANUP_MARGIN;
+        String world = chunk.world();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                int nx = chunk.x() + dx, nz = chunk.z() + dz;
+                if (restoreSet.contains(new ChunkKey(world, nx, nz))) continue;
+                LevelChunk neighbour = level.getChunkSource().getChunkNow(nx, nz);
+                if (neighbour == null || isExcluded(level, nx, nz)) continue;
+
+                int fromX = dx < 0 ? 16 - STRIP : 0, toX = dx > 0 ? STRIP : 16;
+                int fromZ = dz < 0 ? 16 - STRIP : 0, toZ = dz > 0 ? STRIP : 16;
+                byte[] placed = placedMask(database, world, nx, nz);
+                byte[][] before = borderMasks(database, world, nx, nz);
+                int bx = nx << 4, bz = nz << 4;
+                int[] removed = new int[2];
+                for (int x = fromX; x < toX; x++) {
+                    for (int z = fromZ; z < toZ; z++) {
+                        if (Snapshot.isBitSet(placed, x, z)) continue;
+                        int top = neighbour.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                        if (top < minY || top > maxY) continue;
+                        String current = BiomeRules.key(neighbour.getNoiseBiome(
+                                QuartPos.fromBlock(bx + x), QuartPos.fromBlock(top), QuartPos.fromBlock(bz + z)));
+                        boolean hadSnow = before != null && Snapshot.isBitSet(before[0], x, z);
+                        boolean hadIce = before != null && Snapshot.isBitSet(before[1], x, z);
+                        pos.set(bx + x, top, bz + z);
+                        cleanColumnTop(level, pos,
+                                removeSnow && !hadSnow && !BiomeRules.isNaturallySnowy(current),
+                                removeIce && !hadIce && !BiomeRules.isNaturallyIcy(current),
+                                removed);
+                    }
+                }
+                if (removed[0] > 0 || removed[1] > 0) {
+                    mod.debug("Border of chunk " + nx + "," + nz + " (next to " + chunk.x() + "," + chunk.z()
+                            + "): removed " + removed[0] + " snow layers, " + removed[1] + " ice");
+                }
+            }
+        }
+    }
+
+    private static byte[][] borderMasks(SnapshotDatabase database, String world, int chunkX, int chunkZ) {
+        if (database == null || !database.isOpen()) return null;
+        try {
+            return database.getBorderMasks(world, chunkX, chunkZ);
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    private static byte[] placedMask(SnapshotDatabase database, String world, int chunkX, int chunkZ) {
+        if (database == null || !database.isOpen()) return null;
+        try {
+            return database.getPlacedMask(world, chunkX, chunkZ);
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------- status
+
+    /** "finished/total (pct, errors)" of the running or last restore. */
+    public String getRestoreProgress() {
+        int pct = restoreTotal == 0 ? 100 : (int) (100L * restoreFinished / restoreTotal);
+        return restoreFinished + "/" + restoreTotal + " (" + pct + "%, " + restoreErrors + " errors)";
+    }
+
+    /** Chunks currently stored in the snapshot database, -1 if it is closed. */
+    public int getSnapshotChunkCount() {
+        SnapshotDatabase database = db;
+        if (database == null || !database.isOpen()) return -1;
+        try {
+            return database.getChunkCount();
+        } catch (SQLException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Deletes all snapshots (database only, world untouched). A closed database is opened for
+     * the call and closed again.
+     *
+     * @return {@code false} if the snapshots could not be deleted
+     */
+    public boolean clearSnapshot() {
+        boolean temporary = db == null;
+        SnapshotDatabase database = temporary ? openExistingDatabase() : db;
+        if (database == null) return !Files.exists(databaseFile());
+        try {
+            database.clearAll();
+            lang.logInfo("log.biome.snapshot-deleted");
+            return true;
+        } catch (SQLException e) {
+            lang.logError("log.biome.error-deleting-snapshot", e.getMessage());
+            return false;
+        } finally {
+            if (temporary) database.close();
+        }
+    }
+}

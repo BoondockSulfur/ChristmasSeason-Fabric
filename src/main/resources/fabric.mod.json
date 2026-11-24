@@ -4,16 +4,23 @@
   "version": "${version}",
   "name": "ChristmasSeason",
   "description": "Winter biomes, snowstorms, gifts, decorations and festive mobs for Fabric servers.",
-  "authors": ["BoondockSulfur"],
+  "authors": [
+    "BoondockSulfur"
+  ],
   "license": "MIT",
   "environment": "server",
   "entrypoints": {
-    "server": ["de.boondocksulfur.christmas.fabric.ChristmasSeasonMod"]
+    "server": [
+      "de.boondocksulfur.christmas.fabric.ChristmasSeasonMod"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.20.1",
     "fabric-api": "*",
     "minecraft": "~26.3",
     "java": ">=25"
-  }
+  },
+  "mixins": [
+    "christmas-season.mixins.json"
+  ]
 }
