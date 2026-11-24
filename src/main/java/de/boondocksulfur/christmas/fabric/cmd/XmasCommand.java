@@ -61,6 +61,7 @@ public final class XmasCommand {
                 .then(Commands.literal("debug")
                         .executes(ctx -> debug(ctx, mod, false))
                         .then(Commands.literal("verbose").executes(ctx -> debug(ctx, mod, true))))
+                .then(storm(mod))
                 .then(biome(mod, backupIds))
                 .then(backup(mod, backupIds))
                 .then(Commands.literal("feature")
@@ -90,8 +91,7 @@ public final class XmasCommand {
         CommandSourceStack source = ctx.getSource();
         String on = lang.raw("command.status.active");
         String off = lang.raw("command.status.inactive");
-        ServerLevel primary = Worlds.snowWorlds(source.getServer(), mod.config()).stream().findFirst().orElse(null);
-        boolean storm = primary != null && primary.isRaining();
+        boolean storm = mod.storms().isStorming();
         lang.send(source, "command.status.message", mod.isActive() ? on : off, storm ? on : off);
         lang.send(source, "command.status.worlds", String.join(", ", Worlds.snowWorldEntries(mod.config())));
         int chunks = mod.biomes().getSnapshotChunkCount();
@@ -132,6 +132,44 @@ public final class XmasCommand {
         mod.setDebugMode(state);
         mod.setVerboseDebugMode(false);
         return send(ctx, mod, state ? "command.debug.on" : "command.debug.off");
+    }
+
+    // ------------------------------------------------------------- storm
+
+    private static LiteralArgumentBuilder<CommandSourceStack> storm(ChristmasSeasonMod mod) {
+        return Commands.literal("storm")
+                .executes(ctx -> send(ctx, mod, "command.storm.usage"))
+                .then(Commands.literal("on").executes(ctx -> {
+                    mod.storms().setStorm(true);
+                    return send(ctx, mod, "command.storm.on");
+                }))
+                .then(Commands.literal("off").executes(ctx -> {
+                    mod.storms().setStorm(false);
+                    return send(ctx, mod, "command.storm.off");
+                }))
+                .then(Commands.literal("toggle").executes(ctx -> {
+                    boolean state = !mod.storms().isStorming();
+                    mod.storms().setStorm(state);
+                    return send(ctx, mod, "command.storm.toggle", stateText(mod, state));
+                }))
+                .then(Commands.literal("status").executes(ctx ->
+                        send(ctx, mod, "command.storm.status", stateText(mod, mod.storms().isStorming()))))
+                .then(Commands.literal("pulse")
+                        .executes(ctx -> pulse(ctx, mod, 5))
+                        .then(Commands.argument("seconds", IntegerArgumentType.integer(1))
+                                .executes(ctx -> pulse(ctx, mod, IntegerArgumentType.getInteger(ctx, "seconds")))));
+    }
+
+    private static String stateText(ChristmasSeasonMod mod, boolean on) {
+        return mod.lang().raw(on ? "command.status.active" : "command.status.inactive");
+    }
+
+    private static int pulse(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod, int seconds) {
+        if (Worlds.snowWorlds(ctx.getSource().getServer(), mod.config()).isEmpty()) {
+            return send(ctx, mod, "command.storm.pulse.world-not-found");
+        }
+        mod.storms().pulse(seconds);
+        return send(ctx, mod, "command.storm.pulse.success", seconds);
     }
 
     // ------------------------------------------------------------- biome

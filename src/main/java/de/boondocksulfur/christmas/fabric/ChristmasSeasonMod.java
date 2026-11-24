@@ -48,6 +48,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final EventController events = new EventController(this);
     private final SnapshotBackup backups = new SnapshotBackup(this);
     private final BiomeCompare compare = new BiomeCompare(this);
+    private final SnowstormManager storms = new SnowstormManager(this);
     private volatile YamlConfig config;
     private volatile MinecraftServer server;
     /** Worlds are loaded and features may run. */
@@ -108,6 +109,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         started = false;
         boolean wasActive = isActive();
         events.stopSchedule();
+        storms.stop();
         // Close the database first so the emergency copy is complete
         biomes.shutdown();
         if (wasActive && config.getBoolean("biome.enableSnapshot", true)) {
@@ -120,6 +122,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     /** Starts every feature manager (event active). */
     public void startFeatures() {
+        storms.start();
         biomes.start();
     }
 
@@ -129,6 +132,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
      * @param closeDatabase {@code false} keeps the snapshot database open for a following restore
      */
     public void stopFeatures(boolean closeDatabase) {
+        storms.stop();
         biomes.stop(closeDatabase);
     }
 
@@ -206,6 +210,11 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         }
     }
 
+    /** True while work runs that must not stall when the server is empty (restore, compare, conversion). */
+    public boolean hasBackgroundWork() {
+        return biomes.isRestoring() || biomes.isConvertRunning() || compare.isRunning() || events.isActivating();
+    }
+
     /** Event active flag, persisted in {@code data/state.yml}. */
     public boolean isActive() {
         return state.getBoolean("active", false);
@@ -255,6 +264,10 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public BiomeCompare compare() {
         return compare;
+    }
+
+    public SnowstormManager storms() {
+        return storms;
     }
 
     public StateFile state() {

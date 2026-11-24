@@ -113,8 +113,10 @@ public final class EventController {
             return true;
         }
         mod.setActive(false);
+        boolean managesWeather = mod.storms().managesWeather();
         // Keep the database open - the restore needs it and closes it itself
         mod.stopFeatures(false);
+        if (managesWeather) mod.storms().clearAfterEvent();
         Runnable backup = !mod.config().getBoolean("biome.enableSnapshot", true) ? null : () -> {
             if (!mod.backups().createTimestampBackup() && mod.backups().hasDatabaseFile()) {
                 lang.send(feedback, "command.off.backup-failed");
