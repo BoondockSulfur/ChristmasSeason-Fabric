@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.6.0] - unreleased
+## [2.6.0] - 2026-11-26
 
 ### Added
 - First Fabric version of ChristmasSeason with the features, commands, permissions and config files of the Paper plugin.
