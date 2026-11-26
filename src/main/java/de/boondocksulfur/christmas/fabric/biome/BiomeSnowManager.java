@@ -421,7 +421,7 @@ public final class BiomeSnowManager {
      * the average tick time stays well below the target and falls back as soon as it is exceeded.
      */
     private void updateBudgetMultiplier() {
-        if (!config().getBoolean("biome.playerBubble.adaptiveBudget.enabled", false)) {
+        if (!config().getBoolean("biome.playerBubble.adaptiveBudget.enabled", true)) {
             budgetMultiplier = 1;
             return;
         }
