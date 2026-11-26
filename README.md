@@ -27,7 +27,7 @@ Server-side only: players join with a vanilla client, no client mod or resource 
 | | Version |
 |---|---|
 | Minecraft | 26.3 |
-| Fabric Loader | 0.20.1 or newer |
+| Fabric Loader | 0.19.3 or newer (or Quilt Loader) |
 | Fabric API | any version for 26.3 |
 | Java | 25 |
 

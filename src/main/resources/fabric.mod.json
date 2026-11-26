@@ -7,6 +7,9 @@
   "authors": [
     "BoondockSulfur"
   ],
+  "contact": {
+    "homepage": "https://modrinth.com/mod/christmas-season"
+  },
   "license": "MIT",
   "environment": "server",
   "entrypoints": {
@@ -15,7 +18,7 @@
     ]
   },
   "depends": {
-    "fabricloader": ">=0.20.1",
+    "fabricloader": ">=0.19.3",
     "fabric-api": "*",
     "minecraft": "~26.3",
     "java": ">=25"

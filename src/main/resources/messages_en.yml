@@ -138,7 +138,7 @@ command:
     usage: "&b/xmas update &7<check>"
     checking: "&7Checking for updates..."
     available: "&a&lUpdate available! &7Current: &c{0} &7- Latest: &a{1}"
-    links: "&7Download: &f{0} &7| &f{1}"
+    links: "&7Download: &f{0}"
     up-to-date: "&a✓ You are running the latest version &7({0})."
     failed: "&c✗ Update check failed. &7No connection to Modrinth."
 
@@ -397,7 +397,7 @@ log:
   update:
     check-failed: "Update check failed: no connection to Modrinth."
     available: "ChristmasSeason update available! Current: {0} - Latest: {1}"
-    download: "Download: {0} | {1}"
+    download: "Download: {0}"
 
   # Debug logs (visible with /xmas debug verbose)
   debug:

@@ -26,13 +26,12 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Checks Modrinth for a newer Fabric release for the running Minecraft version (the Modrinth
  * project is shared with the Paper plugin, so versions are filtered by loader). Runs once
- * after startup and on demand; operators are notified on join with clickable links.
+ * after startup and on demand; operators are notified on join with a clickable link.
  */
 public final class UpdateChecker {
 
     private static final String SLUG = "christmas-season";
     private static final String MODRINTH_URL = "https://modrinth.com/mod/" + SLUG;
-    private static final String CURSEFORGE_URL = "https://www.curseforge.com/minecraft/mc-mods/" + SLUG;
     private static final long CACHE_MS = 30 * 60 * 1000L;
 
     private final ChristmasSeasonMod mod;
@@ -63,7 +62,7 @@ public final class UpdateChecker {
         mod.scheduler().runLater(100L, () -> check().thenAccept(found -> mod.scheduler().runSync(() -> {
             if (isUpdateAvailable()) {
                 mod.lang().logInfo("log.update.available", ChristmasSeasonMod.version(), latest);
-                mod.lang().logInfo("log.update.download", MODRINTH_URL, CURSEFORGE_URL);
+                mod.lang().logInfo("log.update.download", MODRINTH_URL);
             }
         })));
     }
@@ -125,7 +124,6 @@ public final class UpdateChecker {
         player.sendSystemMessage(lang.get("update.latest", latest));
         player.sendSystemMessage(lang.get("update.download"));
         player.sendSystemMessage(link("Modrinth", MODRINTH_URL));
-        player.sendSystemMessage(link("CurseForge", CURSEFORGE_URL));
         player.sendSystemMessage(lang.get("update.footer"));
     }
 
@@ -141,7 +139,7 @@ public final class UpdateChecker {
                     sendNotice(source.getPlayer());
                 } else {
                     lang.send(source, "command.update.available", ChristmasSeasonMod.version(), found);
-                    lang.send(source, "command.update.links", MODRINTH_URL, CURSEFORGE_URL);
+                    lang.send(source, "command.update.links", MODRINTH_URL);
                 }
             } else {
                 lang.send(source, "command.update.up-to-date", ChristmasSeasonMod.version());
