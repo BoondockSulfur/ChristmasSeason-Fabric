@@ -2,7 +2,8 @@
 
 Winter biomes, snowstorms, gifts, decorations and festive mobs for Fabric servers. This is the
 Fabric version of the [ChristmasSeason](https://modrinth.com/plugin/christmas-season) Paper/Folia
-plugin with the same features, commands, permissions and config files.
+plugin ([source](https://github.com/BoondockSulfur/ChristmasSeason)) with the same features, commands,
+permissions and config files.
 
 Server-side only: players join with a vanilla client, no client mod or resource pack needed.
 
