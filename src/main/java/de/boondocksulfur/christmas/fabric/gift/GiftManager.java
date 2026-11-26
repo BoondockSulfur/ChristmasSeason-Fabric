@@ -23,6 +23,8 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SnowLayerBlock;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -50,6 +52,8 @@ public final class GiftManager {
     public static final String MARK_GIFT = "gift-chest";
     private static final String MARK_OPENED = "gift-opened";
     private static final String MARK_EXPIRES = "gift-expires";
+    /** Layers of the snow layer the chest replaced (absent = none). */
+    private static final String MARK_SNOW = "gift-snow";
 
     private final ChristmasSeasonMod mod;
     private final LanguageManager lang;
@@ -184,6 +188,8 @@ public final class GiftManager {
             }
         }
         if (!ChristmasSeasonEvents.ALLOW_GIFT_SPAWN.invoker().allowGiftSpawn(level, pos)) return false;
+        BlockState replaced = level.getBlockState(pos);
+        int replacedSnow = replaced.is(Blocks.SNOW) ? replaced.getValue(SnowLayerBlock.LAYERS) : 0;
         level.setBlock(pos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
         if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
 
@@ -192,6 +198,7 @@ public final class GiftManager {
         long expires = System.currentTimeMillis() + Math.max(10, config().getInt("gifts.lifetimeSeconds", 300)) * 1000L;
         Markers.set(chest, MARK_GIFT, "1");
         Markers.set(chest, MARK_EXPIRES, Long.toString(expires));
+        if (replacedSnow > 0) Markers.set(chest, MARK_SNOW, Integer.toString(replacedSnow));
         fill(chest);
         chest.setChanged();
         tracked.put(new GiftPos(Worlds.id(level), pos.immutable()), expires);
@@ -303,11 +310,30 @@ public final class GiftManager {
         }
     }
 
+    /**
+     * Removes a gift chest. While the event or a restore runs, the snow layer it replaced comes
+     * back (the restore then judges it like any other snow); otherwise the spot becomes air and
+     * the ground below loses its snowy top.
+     */
     private void removeIfGift(ServerLevel level, BlockPos pos) {
-        if (isGiftChest(level.getBlockEntity(pos))) {
-            // Contents vanish with the chest instead of spilling on the ground
-            if (level.getBlockEntity(pos) instanceof ChestBlockEntity chest) chest.clearContent();
-            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest) || !isGiftChest(chest)) return;
+        int layers = 0;
+        try {
+            String mark = Markers.get(chest, MARK_SNOW);
+            if (mark != null) layers = Integer.parseInt(mark);
+        } catch (NumberFormatException ignored) {
+        }
+        // Contents vanish with the chest instead of spilling on the ground
+        chest.clearContent();
+        if (layers > 0 && (mod.isActive() || mod.biomes().isRestoring())) {
+            level.setBlock(pos, Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, Math.max(1, Math.min(8, layers))), Block.UPDATE_CLIENTS);
+            return;
+        }
+        level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        BlockPos below = pos.below();
+        BlockState ground = level.getBlockState(below);
+        if (ground.hasProperty(BlockStateProperties.SNOWY) && ground.getValue(BlockStateProperties.SNOWY)) {
+            level.setBlock(below, ground.setValue(BlockStateProperties.SNOWY, false), Block.UPDATE_CLIENTS);
         }
     }
 
