@@ -86,6 +86,10 @@ public final class SnapshotDatabase {
             // could spill over the chunk border (x/z are chunk coordinates)
             stmt.execute("CREATE TABLE IF NOT EXISTS border_masks (world TEXT NOT NULL, x INTEGER NOT NULL, "
                     + "z INTEGER NOT NULL, snow BLOB NOT NULL, ice BLOB NOT NULL, PRIMARY KEY (world, x, z))");
+            // Snow layers and ice formed by the weather during the event, packed positions
+            // (see FormedBlocks; x/z are chunk coordinates)
+            stmt.execute("CREATE TABLE IF NOT EXISTS formed_blocks (world TEXT NOT NULL, x INTEGER NOT NULL, "
+                    + "z INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (world, x, z))");
         }
         lang.logInfo("log.database.opened", file.getFileName());
     }
@@ -205,12 +209,13 @@ public final class SnapshotDatabase {
         return result;
     }
 
-    /** Deletes all snapshots, placements and border masks and compacts the file. */
+    /** Deletes all snapshots, placements, border masks and formed positions and compacts the file. */
     public synchronized void clearAll() throws SQLException {
         try (Statement stmt = connection.createStatement()) {
             stmt.execute("DELETE FROM chunks");
             stmt.execute("DELETE FROM placed_columns");
             stmt.execute("DELETE FROM border_masks");
+            stmt.execute("DELETE FROM formed_blocks");
             stmt.execute("VACUUM");
         }
         lang.logInfo("log.database.cleared");
@@ -251,6 +256,51 @@ public final class SnapshotDatabase {
                 return rs.next() ? new byte[][]{rs.getBytes(1), rs.getBytes(2)} : null;
             }
         }
+    }
+
+    // ------------------------------------------------------------ formed snow/ice
+
+    /** Adds recorded positions to the chunk's record. */
+    public synchronized void mergeFormed(String world, int chunkX, int chunkZ, int[] positions) throws SQLException {
+        int[] existing = loadFormed(world, chunkX, chunkZ);
+        int[] merged = existing == null ? positions : FormedBlocks.union(existing, positions);
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT OR REPLACE INTO formed_blocks (world, x, z, data) VALUES (?, ?, ?, ?)")) {
+            bind(ps, world, chunkX, chunkZ);
+            ps.setBytes(4, FormedBlocks.encode(merged));
+            ps.executeUpdate();
+        }
+    }
+
+    /** @return the recorded positions of a chunk ({@link FormedBlocks#pack}), or {@code null} if none */
+    public synchronized int[] loadFormed(String world, int chunkX, int chunkZ) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT data FROM formed_blocks WHERE world = ? AND x = ? AND z = ?")) {
+            bind(ps, world, chunkX, chunkZ);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? FormedBlocks.decode(rs.getBytes(1)) : null;
+            }
+        }
+    }
+
+    /** Forgets the recorded positions of a chunk (after its restore). */
+    public synchronized void deleteFormed(String world, int chunkX, int chunkZ) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "DELETE FROM formed_blocks WHERE world = ? AND x = ? AND z = ?")) {
+            bind(ps, world, chunkX, chunkZ);
+            ps.executeUpdate();
+        }
+    }
+
+    /** Chunks with recorded positions but no snapshot (neighbours the snow spilled into). */
+    public synchronized List<ChunkCoords> getFormedOnlyChunks() throws SQLException {
+        List<ChunkCoords> result = new ArrayList<>();
+        try (Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT f.world, f.x, f.z FROM formed_blocks f "
+                     + "WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.world = f.world AND c.x = f.x AND c.z = f.z)")) {
+            while (rs.next()) result.add(new ChunkCoords(rs.getString(1), rs.getInt(2), rs.getInt(3), true));
+        }
+        return result;
     }
 
     // ------------------------------------------------------------ player placements
@@ -374,7 +424,14 @@ public final class SnapshotDatabase {
         return mask != null && mask.length == Snapshot.MASK_BYTES ? mask : new byte[Snapshot.MASK_BYTES];
     }
 
-    /** Chunk coordinates stored in the database. */
-    public record ChunkCoords(String world, int x, int z) {
+    /**
+     * Chunk coordinates stored in the database.
+     *
+     * @param formedOnly no snapshot, only recorded snow/ice ({@link #getFormedOnlyChunks})
+     */
+    public record ChunkCoords(String world, int x, int z, boolean formedOnly) {
+        public ChunkCoords(String world, int x, int z) {
+            this(world, x, z, false);
+        }
     }
 }

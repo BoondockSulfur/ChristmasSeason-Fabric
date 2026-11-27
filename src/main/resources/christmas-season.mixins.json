@@ -12,6 +12,7 @@
     "ItemFrameAccessor",
     "MobMixin",
     "ServerExplosionMixin",
+    "ServerLevelPrecipitationMixin",
     "SnowGolemMixin"
   ],
   "injectors": {

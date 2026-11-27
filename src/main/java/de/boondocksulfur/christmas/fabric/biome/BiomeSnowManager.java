@@ -40,7 +40,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import static net.minecraft.world.level.block.Blocks.AIR;
 import static net.minecraft.world.level.block.Blocks.BLUE_ICE;
 import static net.minecraft.world.level.block.Blocks.ICE;
-import static net.minecraft.world.level.block.Blocks.LILY_PAD;
 import static net.minecraft.world.level.block.Blocks.PACKED_ICE;
 import static net.minecraft.world.level.block.Blocks.SNOW;
 import static net.minecraft.world.level.block.Blocks.WATER;
@@ -82,6 +81,10 @@ public final class BiomeSnowManager {
     private final LanguageManager lang;
     private final TaskScheduler scheduler;
     private SnapshotDatabase db;
+    /** Snow and ice formed by the weather during the event, written to {@link #db} in batches. */
+    private final FormedBlocks formedBlocks = new FormedBlocks();
+    private TaskScheduler.Task formedFlushTask;
+    private static final long FORMED_FLUSH_TICKS = 600L;
 
     private TaskScheduler.Task bubbleTask;
     private final Map<UUID, Set<ChunkKey>> playerPending = new HashMap<>();
@@ -156,6 +159,8 @@ public final class BiomeSnowManager {
                 database.open();
                 db = database;
                 lang.logInfo("log.biome.database-ready");
+                formedFlushTask = scheduler.runTimer(FORMED_FLUSH_TICKS, FORMED_FLUSH_TICKS,
+                        () -> scheduler.runAsync(() -> flushFormed(database)));
             } catch (SQLException e) {
                 lang.logError("log.biome.error-opening-database", e.getMessage());
                 lang.logError("log.biome.snapshot-system-disabled");
@@ -179,10 +184,15 @@ public final class BiomeSnowManager {
             bubbleTask.cancel();
             bubbleTask = null;
         }
+        if (formedFlushTask != null) {
+            formedFlushTask.cancel();
+            formedFlushTask = null;
+        }
         playerPending.clear();
         clearCaches();
         budgetMultiplier = 1;
         if (closeDatabase && db != null && !restoreRunning) {
+            flushFormed(db);
             db.close();
             db = null;
         }
@@ -195,6 +205,7 @@ public final class BiomeSnowManager {
     public void shutdown() {
         stop(false);
         if (db != null) {
+            flushFormed(db);
             db.close();
             db = null;
         }
@@ -950,8 +961,12 @@ public final class BiomeSnowManager {
         final SnapshotDatabase database = db;
         scheduler.supplyAsync(() -> {
             if (beforeRestore != null) beforeRestore.run();
+            flushFormed(database);
             try {
-                return database.getAllChunks();
+                // Neighbours the snow spilled into are loaded and cleaned like the converted chunks
+                List<SnapshotDatabase.ChunkCoords> all = new ArrayList<>(database.getAllChunks());
+                all.addAll(database.getFormedOnlyChunks());
+                return all;
             } catch (SQLException e) {
                 throw new IllegalStateException(e.getMessage(), e);
             }
@@ -983,7 +998,9 @@ public final class BiomeSnowManager {
         lang.logInfo("log.biome.budget", Math.max(1, perTick));
 
         final Set<ChunkKey> restoreSet = new HashSet<>();
-        for (SnapshotDatabase.ChunkCoords c : chunks) restoreSet.add(new ChunkKey(c.world(), c.x(), c.z()));
+        for (SnapshotDatabase.ChunkCoords c : chunks) {
+            if (!c.formedOnly()) restoreSet.add(new ChunkKey(c.world(), c.x(), c.z()));
+        }
         restoreTotal = total;
         restoreFinished = 0;
         restoreErrors = 0;
@@ -1035,15 +1052,21 @@ public final class BiomeSnowManager {
                                LevelChunk chunk, Set<ChunkKey> restoreSet) {
         boolean success = false;
         try {
-            Snapshot snapshot = database.loadChunk(coords.world(), coords.x(), coords.z());
-            if (snapshot == null) {
-                lang.logWarning("log.biome.chunk-data-not-in-db", coords.x(), coords.z());
-            } else {
-                restoreChunkBiomes(level, chunk, snapshot);
-                removeWinterBlocks(database, level, chunk, snapshot);
-                cleanNeighbourBorders(database, level, coords, restoreSet, snapshot);
-                refreshBiomes(level, chunk);
+            if (coords.formedOnly()) {
+                removeFormedBlocks(database, level, chunk, null);
                 success = true;
+            } else {
+                Snapshot snapshot = database.loadChunk(coords.world(), coords.x(), coords.z());
+                if (snapshot == null) {
+                    lang.logWarning("log.biome.chunk-data-not-in-db", coords.x(), coords.z());
+                } else {
+                    restoreChunkBiomes(level, chunk, snapshot);
+                    removeWinterBlocks(database, level, chunk, snapshot);
+                    cleanNeighbourBorders(database, level, coords, restoreSet, snapshot);
+                    removeFormedBlocks(database, level, chunk, snapshot);
+                    refreshBiomes(level, chunk);
+                    success = true;
+                }
             }
         } catch (SQLException | RuntimeException e) {
             lang.logWarning("log.biome.error-restoring-chunk", coords.x(), coords.z(), e.getMessage());
@@ -1053,6 +1076,7 @@ public final class BiomeSnowManager {
             // Delete only after a successful restore, otherwise the chunk would never be retried
             try {
                 database.deleteChunk(coords.world(), coords.x(), coords.z());
+                database.deleteFormed(coords.world(), coords.x(), coords.z());
             } catch (SQLException e) {
                 lang.logWarning("log.database.delete-chunk-error", e.getMessage());
             }
@@ -1114,8 +1138,8 @@ public final class BiomeSnowManager {
     /**
      * Removes snow layers and thin ice that formed while the chunk was a winter biome, but only
      * where the original biome is not naturally snowy/icy and the column did not already carry
-     * snow/ice before the event. Per column only the surface found by {@link #snowSurfaceY}
-     * and the block below it are checked.
+     * snow/ice before the event. Covers snow and ice still on the surface (found by
+     * {@link #snowSurfaceY}); buried ones are handled by {@link #removeFormedBlocks}.
      */
     private void removeWinterBlocks(SnapshotDatabase database, ServerLevel level, LevelChunk chunk, Snapshot snapshot) {
         boolean removeSnow = config().getBoolean("biome.restore.removeSnowLayers", true);
@@ -1157,21 +1181,94 @@ public final class BiomeSnowManager {
     }
 
     /**
-     * Y of the topmost block of a column that can carry snow or ice. Starts at the highest
-     * non-air block (WORLD_SURFACE sees single snow layers) and moves down through blocks snow
-     * falls through, such as vines, glow lichen or hanging roots, and through lily pads (water
-     * freezes below them), until it reaches a snow layer, a fluid or another block with collision.
+     * Y of the block of a column where the weather puts snow or ice, by the same rule Minecraft
+     * uses: snow lies directly above the highest block that blocks motion, ice is that block
+     * itself (water counts as blocking). Vines, lily pads, ladders and similar blocks do not
+     * block motion, so snow and ice below them are found as well.
      */
     private static int snowSurfaceY(LevelChunk chunk, int x, int z) {
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(chunk.getPos().getMinBlockX() + x,
-                chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z), chunk.getPos().getMinBlockZ() + z);
-        while (pos.getY() > chunk.getMinY()) {
-            BlockState state = chunk.getBlockState(pos);
-            if (state.is(SNOW)) break;
-            if (!state.is(LILY_PAD) && (!state.getFluidState().isEmpty() || !state.getCollisionShape(chunk, pos).isEmpty())) break;
-            pos.move(0, -1, 0);
+        int top = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+        BlockPos above = new BlockPos(chunk.getPos().getMinBlockX() + x, top + 1, chunk.getPos().getMinBlockZ() + z);
+        return chunk.getBlockState(above).is(SNOW) ? top + 1 : top;
+    }
+
+    // ------------------------------------------------------------ formed snow/ice
+
+    /**
+     * Records a snow layer or ice block the weather formed while the event is active, so the
+     * restore can remove it even after something was built on top. Only positions inside the
+     * changed Y range (plus margin) count, and none in naturally snowy/icy areas the event did
+     * not touch. Called from the precipitation mixin on the server thread.
+     */
+    public void recordFormed(ServerLevel level, BlockPos pos, boolean ice) {
+        if (db == null || !mod.isActive() || !isSnowWorld(level)) return;
+        int y = pos.getY();
+        if (y < minChangeY(level) - CLEANUP_MARGIN || y > maxChangeY(level) + CLEANUP_MARGIN) return;
+        Holder<Biome> biome = level.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(y), QuartPos.fromBlock(pos.getZ()));
+        String key = BiomeRules.key(biome);
+        if (!biome.is(targetKey) && (ice ? BiomeRules.isNaturallyIcy(key) : BiomeRules.isNaturallySnowy(key))) return;
+        formedBlocks.record(Worlds.id(level), pos.getX(), y, pos.getZ(), ice);
+    }
+
+    /** Writes the recorded positions into the database; logs instead of throwing. */
+    private void flushFormed(SnapshotDatabase database) {
+        try {
+            formedBlocks.flush(database);
+        } catch (SQLException e) {
+            mod.debug("Could not store formed snow/ice: " + e.getMessage());
         }
-        return pos.getY();
+    }
+
+    /**
+     * Removes the snow layers and ice recorded for this chunk, if they are still there and the
+     * column is not one that keeps its snow/ice: originally snowy/icy biome (from the snapshot,
+     * or the current biome when the chunk has none), snow/ice before the event, or placed by a
+     * player.
+     */
+    private void removeFormedBlocks(SnapshotDatabase database, ServerLevel level, LevelChunk chunk, Snapshot snapshot)
+            throws SQLException {
+        boolean removeSnow = config().getBoolean("biome.restore.removeSnowLayers", true);
+        boolean removeIce = config().getBoolean("biome.restore.removeIce", true);
+        if (!removeSnow && !removeIce) return;
+        ChunkPos cp = chunk.getPos();
+        String world = Worlds.id(level);
+        int[] formed = database.loadFormed(world, cp.x(), cp.z());
+        if (formed == null || formed.length == 0) return;
+
+        byte[] placed = placedMask(database, world, cp.x(), cp.z());
+        byte[][] earlier = borderMasks(database, world, cp.x(), cp.z());
+        int bx = cp.getMinBlockX(), bz = cp.getMinBlockZ();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        int[] removed = new int[2];
+        for (int packed : formed) {
+            int x = FormedBlocks.localX(packed), z = FormedBlocks.localZ(packed), y = FormedBlocks.y(packed);
+            boolean ice = FormedBlocks.isIce(packed);
+            if (ice ? !removeIce : !removeSnow) continue;
+            if (Snapshot.isBitSet(placed, x, z)) continue;
+            // Columns that carried snow/ice before the event keep it
+            int m = ice ? 1 : 0;
+            boolean hadBefore = snapshot != null
+                    ? (ice ? snapshot.hadIce(x, z) : snapshot.hadSnow(x, z)) && (earlier == null || Snapshot.isBitSet(earlier[m], x, z))
+                    : earlier != null && Snapshot.isBitSet(earlier[m], x, z);
+            if (hadBefore) continue;
+            String original = null;
+            if (snapshot != null) {
+                original = snapshot.biomeAt(x, z, Math.max(snapshot.yStart(), Math.min(y, snapshot.yEnd() - snapshot.yStep())));
+            }
+            if (original == null) {
+                original = BiomeRules.key(chunk.getNoiseBiome(QuartPos.fromBlock(bx + x), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + z)));
+            }
+            pos.set(bx + x, y, bz + z);
+            BlockState state = chunk.getBlockState(pos);
+            if (ice) {
+                if (state.is(ICE) && !BiomeRules.isNaturallyIcy(original)) cleanColumnTop(level, pos, false, true, removed);
+            } else {
+                if (state.is(SNOW) && !BiomeRules.isNaturallySnowy(original)) cleanColumnTop(level, pos, true, false, removed);
+            }
+        }
+        if (removed[0] > 0 || removed[1] > 0) {
+            mod.debug("Chunk " + cp.x() + "," + cp.z() + ": removed " + removed[0] + " formed snow layers, " + removed[1] + " formed ice");
+        }
     }
 
     /** Cleans the top of one column: a snow layer (resetting snowy grass below) and plain ice. */
