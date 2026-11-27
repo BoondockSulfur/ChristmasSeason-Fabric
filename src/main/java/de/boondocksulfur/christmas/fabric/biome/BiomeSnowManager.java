@@ -40,6 +40,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import static net.minecraft.world.level.block.Blocks.AIR;
 import static net.minecraft.world.level.block.Blocks.BLUE_ICE;
 import static net.minecraft.world.level.block.Blocks.ICE;
+import static net.minecraft.world.level.block.Blocks.LILY_PAD;
 import static net.minecraft.world.level.block.Blocks.PACKED_ICE;
 import static net.minecraft.world.level.block.Blocks.SNOW;
 import static net.minecraft.world.level.block.Blocks.WATER;
@@ -104,6 +105,8 @@ public final class BiomeSnowManager {
     private volatile boolean restoreRunning;
     private ResourceKey<Biome> targetKey = Biomes.SNOWY_PLAINS;
     private Holder<Biome> target;
+    /** Biomes listed in {@code biome.exclude.biomes}, resolved once per start; never converted. */
+    private Set<ResourceKey<Biome>> excludedBiomes = Set.of();
     /** The snapshot database should be available but could not be opened: nothing may be converted. */
     private boolean snapshotUnavailable;
     private long lastSnapshotWarning;
@@ -139,6 +142,13 @@ public final class BiomeSnowManager {
         }
         target = resolved;
         targetKey = resolved.key();
+
+        Set<ResourceKey<Biome>> excluded = new HashSet<>();
+        for (String biomeName : config().getStringList("biome.exclude.biomes")) {
+            BiomeRules.byName(server.overworld(), biomeName).ifPresentOrElse(h -> excluded.add(h.key()),
+                    () -> lang.logWarning("log.config.unknown-excluded-biome", biomeName));
+        }
+        excludedBiomes = Set.copyOf(excluded);
 
         if (config().getBoolean("biome.enableSnapshot", true)) {
             SnapshotDatabase database = new SnapshotDatabase(databaseFile(), lang);
@@ -514,7 +524,7 @@ public final class BiomeSnowManager {
                     if (y < range[0] || y >= range[1]) continue;
                     int qy = QuartPos.fromBlock(y);
                     Holder<Biome> current = chunk.getNoiseBiome(qx, qy, qz);
-                    if (current.is(biomeKey)) continue;
+                    if (current.is(biomeKey) || isExcludedBiome(current)) continue;
                     boolean allowed;
                     if (BiomeRules.isCave(current)) {
                         if (caveFloor == Integer.MIN_VALUE) caveFloor = caveFloorY(chunk, cx, cz);
@@ -527,6 +537,11 @@ public final class BiomeSnowManager {
             }
         }
         return writeBiomes(chunk, changes);
+    }
+
+    /** @return {@code true} for biomes listed in {@code biome.exclude.biomes} */
+    private boolean isExcludedBiome(Holder<Biome> biome) {
+        return !excludedBiomes.isEmpty() && biome.unwrapKey().map(excludedBiomes::contains).orElse(false);
     }
 
     /** Rewrites the given cells; all other cells keep their biome. */
@@ -582,6 +597,8 @@ public final class BiomeSnowManager {
                 int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
                 // Only inside the range the snapshot covers, so the restore finds these blocks again
                 if (y < range[0] || y >= range[1]) continue;
+                // Columns of an excluded biome stay as they are
+                if (isExcludedBiome(chunk.getNoiseBiome(QuartPos.fromBlock(bx + x), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + z)))) continue;
                 pos.set(bx + x, y, bz + z);
                 BlockState top = chunk.getBlockState(pos);
                 if (top.is(WATER)) {
@@ -703,7 +720,7 @@ public final class BiomeSnowManager {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                pos.set(bx + x, chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z), bz + z);
+                pos.set(bx + x, snowSurfaceY(chunk, x, z), bz + z);
                 BlockState top = chunk.getBlockState(pos);
                 if (top.is(SNOW)) {
                     Snapshot.setBit(snow, x, z);
@@ -1097,8 +1114,8 @@ public final class BiomeSnowManager {
     /**
      * Removes snow layers and thin ice that formed while the chunk was a winter biome, but only
      * where the original biome is not naturally snowy/icy and the column did not already carry
-     * snow/ice before the event. Per column only the highest block (WORLD_SURFACE sees single
-     * snow layers) and the block below it are checked.
+     * snow/ice before the event. Per column only the surface found by {@link #snowSurfaceY}
+     * and the block below it are checked.
      */
     private void removeWinterBlocks(SnapshotDatabase database, ServerLevel level, LevelChunk chunk, Snapshot snapshot) {
         boolean removeSnow = config().getBoolean("biome.restore.removeSnowLayers", true);
@@ -1121,7 +1138,7 @@ public final class BiomeSnowManager {
 
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                int top = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                int top = snowSurfaceY(chunk, x, z);
                 if (top < minY || top > maxY) continue;
                 String original = snapshot.biomeAt(x, z, Math.max(snapshot.yStart(), Math.min(top, topLayerY)));
                 if (original == null || Snapshot.isBitSet(placed, x, z)) continue;
@@ -1137,6 +1154,24 @@ public final class BiomeSnowManager {
         if (removed[0] > 0 || removed[1] > 0) {
             mod.debug("Chunk " + cp.x() + "," + cp.z() + ": removed " + removed[0] + " snow layers, " + removed[1] + " ice");
         }
+    }
+
+    /**
+     * Y of the topmost block of a column that can carry snow or ice. Starts at the highest
+     * non-air block (WORLD_SURFACE sees single snow layers) and moves down through blocks snow
+     * falls through, such as vines, glow lichen or hanging roots, and through lily pads (water
+     * freezes below them), until it reaches a snow layer, a fluid or another block with collision.
+     */
+    private static int snowSurfaceY(LevelChunk chunk, int x, int z) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(chunk.getPos().getMinBlockX() + x,
+                chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z), chunk.getPos().getMinBlockZ() + z);
+        while (pos.getY() > chunk.getMinY()) {
+            BlockState state = chunk.getBlockState(pos);
+            if (state.is(SNOW)) break;
+            if (!state.is(LILY_PAD) && (!state.getFluidState().isEmpty() || !state.getCollisionShape(chunk, pos).isEmpty())) break;
+            pos.move(0, -1, 0);
+        }
+        return pos.getY();
     }
 
     /** Cleans the top of one column: a snow layer (resetting snowy grass below) and plain ice. */
@@ -1193,7 +1228,7 @@ public final class BiomeSnowManager {
                 for (int x = fromX; x < toX; x++) {
                     for (int z = fromZ; z < toZ; z++) {
                         if (Snapshot.isBitSet(placed, x, z)) continue;
-                        int top = neighbour.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                        int top = snowSurfaceY(neighbour, x, z);
                         if (top < minY || top > maxY) continue;
                         String current = BiomeRules.key(neighbour.getNoiseBiome(
                                 QuartPos.fromBlock(bx + x), QuartPos.fromBlock(top), QuartPos.fromBlock(bz + z)));
