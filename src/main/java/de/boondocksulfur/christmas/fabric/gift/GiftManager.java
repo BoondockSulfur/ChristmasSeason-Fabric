@@ -187,8 +187,12 @@ public final class GiftManager {
                 return false;
             }
         }
-        if (!ChristmasSeasonEvents.ALLOW_GIFT_SPAWN.invoker().allowGiftSpawn(level, pos)) return false;
         BlockState replaced = level.getBlockState(pos);
+        if (!replaced.isAir() && !replaced.is(Blocks.SNOW)) {
+            mod.debug("Gift spawn skipped: " + pos.toShortString() + " is not free");
+            return false;
+        }
+        if (!ChristmasSeasonEvents.ALLOW_GIFT_SPAWN.invoker().allowGiftSpawn(level, pos)) return false;
         int replacedSnow = replaced.is(Blocks.SNOW) ? replaced.getValue(SnowLayerBlock.LAYERS) : 0;
         level.setBlock(pos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
         if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
@@ -237,7 +241,7 @@ public final class GiftManager {
         int rares = 0;
         if (!rare.isEmpty()) {
             if (random.nextDouble() < config().getDouble("gifts.contents.rareChance", 0.6)) rares = 1;
-            if (random.nextDouble() < config().getDouble("gifts.contents.secondRareChance", 0.25)) rares = 2;
+            if (rares == 1 && random.nextDouble() < config().getDouble("gifts.contents.secondRareChance", 0.25)) rares = 2;
         }
         for (int i = 0; i < rares; i++) add(chest, loot, rare);
     }

@@ -122,7 +122,7 @@ gifts:
     commonItems: "4-7"      # number of picks from the common table
     extraItems: "1-3"
     rareChance: 0.6         # chance for one rare item
-    secondRareChance: 0.25  # chance for a second rare item
+    secondRareChance: 0.25  # chance for a second rare item (only when the first one dropped)
   # Loot entries: "MATERIAL:amount" or the extended form
   #   - material: DIAMOND_SWORD
   #     amount: 1            # or "1-3"

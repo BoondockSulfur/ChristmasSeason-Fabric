@@ -17,6 +17,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -41,6 +43,11 @@ public final class SnapshotDatabase {
     private final LanguageManager lang;
     private final boolean readOnly;
     private Connection connection;
+    /** Stored chunks, kept in memory so chunk loads never query the database. */
+    private Set<ChunkKey> chunkIndex;
+
+    private record ChunkKey(String world, int x, int z) {
+    }
 
     public SnapshotDatabase(Path file, LanguageManager lang) {
         this(file, lang, false);
@@ -91,6 +98,12 @@ public final class SnapshotDatabase {
             stmt.execute("CREATE TABLE IF NOT EXISTS formed_blocks (world TEXT NOT NULL, x INTEGER NOT NULL, "
                     + "z INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (world, x, z))");
         }
+        Set<ChunkKey> index = ConcurrentHashMap.newKeySet();
+        try (Statement stmt = connection.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT world, x, z FROM chunks")) {
+            while (rs.next()) index.add(new ChunkKey(rs.getString(1), rs.getInt(2), rs.getInt(3)));
+        }
+        chunkIndex = index;
         lang.logInfo("log.database.opened", file.getFileName());
     }
 
@@ -104,6 +117,7 @@ public final class SnapshotDatabase {
 
     /** Closes the connection (SQLite checkpoints and removes the WAL file on close). */
     public synchronized void close() {
+        chunkIndex = null;
         if (connection == null) return;
         try {
             if (!connection.isClosed()) {
@@ -144,6 +158,7 @@ public final class SnapshotDatabase {
             ps.setLong(5, System.currentTimeMillis());
             ps.executeUpdate();
         }
+        if (chunkIndex != null) chunkIndex.add(new ChunkKey(world, x, z));
     }
 
     /** @return the chunk snapshot, or {@code null} if the chunk is not stored */
@@ -170,6 +185,8 @@ public final class SnapshotDatabase {
     }
 
     public synchronized boolean hasChunk(String world, int x, int z) throws SQLException {
+        if (connection == null || connection.isClosed()) throw new SQLException("Database is closed");
+        if (chunkIndex != null) return chunkIndex.contains(new ChunkKey(world, x, z));
         try (PreparedStatement ps = connection.prepareStatement(
                 "SELECT 1 FROM chunks WHERE world = ? AND x = ? AND z = ? LIMIT 1")) {
             bind(ps, world, x, z);
@@ -185,6 +202,7 @@ public final class SnapshotDatabase {
             bind(ps, world, x, z);
             ps.executeUpdate();
         }
+        if (chunkIndex != null) chunkIndex.remove(new ChunkKey(world, x, z));
         try (PreparedStatement ps = connection.prepareStatement(
                 "DELETE FROM placed_columns WHERE world = ? AND x BETWEEN ? AND ? AND z BETWEEN ? AND ?")) {
             bindColumns(ps, world, x, z);
@@ -216,6 +234,7 @@ public final class SnapshotDatabase {
             stmt.execute("DELETE FROM placed_columns");
             stmt.execute("DELETE FROM border_masks");
             stmt.execute("DELETE FROM formed_blocks");
+            if (chunkIndex != null) chunkIndex.clear();
             stmt.execute("VACUUM");
         }
         lang.logInfo("log.database.cleared");

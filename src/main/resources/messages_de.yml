@@ -170,7 +170,7 @@ command:
 # Befehle - /xmasgift
 gift:
   spawned: "&aGeschenk gespawnt!"
-  spawn-failed: "&cHier wurde kein Geschenk platziert &7(eine andere Kiste liegt direkt daneben)."
+  spawn-failed: "&cHier wurde kein Geschenk platziert &7(Platz belegt oder eine andere Kiste liegt direkt daneben)."
   opened: "&a🎁 Frohe Weihnachten! &7Du hast bisher &e{0} &7Geschenk(e) geöffnet."
 
 # Namen von Mobs und Items

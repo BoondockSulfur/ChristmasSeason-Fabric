@@ -170,7 +170,7 @@ command:
 # Commands - /xmasgift
 gift:
   spawned: "&aGift spawned!"
-  spawn-failed: "&cNo gift placed here &7(another chest is adjacent)."
+  spawn-failed: "&cNo gift placed here &7(spot not free or another chest is adjacent)."
   opened: "&a🎁 Merry Christmas! &7You have opened &e{0} &7gift(s) so far."
 
 # Entity and item names

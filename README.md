@@ -54,7 +54,7 @@ bundled in the jar.
 | `/xmas stats` | Gift statistics |
 | `/xmas debug [verbose]` | Debug output |
 | `/xmas update check` | Check for a newer version |
-| `/xmasgift` | Spawn a gift chest next to you |
+| `/xmasgift` | Spawn a gift chest at your position (on air or a snow layer) |
 | `/advent [day]` | Open today's advent door (aliases `/adventskalender`, `/xmasadvent`) |
 | `/xmasoptout <wichtel\|elves\|snowmen\|all>` | Switch festive mobs off for yourself |
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.7.1] - 2026-12-02
+
+### Changed
+- **Performance:** chunk loads no longer query the snapshot database.
+
+### Fixed
+- **Gifts:** the second rare item only drops in addition to the first, as documented.
+- **Gifts:** `/xmasgift` never replaces a block.
+
 ## [2.7.0] - 2026-11-28
 
 ### Added
