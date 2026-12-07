@@ -14,6 +14,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.AbstractCandleBlock;
@@ -172,10 +173,14 @@ final class WichtelPranks {
     private void hide(ServerLevel level, Mob wichtel) {
         wichtel.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, HIDE_TICKS, 0, false, false, false), null);
         wichtel.setCustomNameVisible(false);
+        // A custom look on the head would stay visible
+        wichtel.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
         level.sendParticles(ParticleTypes.SNOWFLAKE, wichtel.getX(), wichtel.getY() + 0.5, wichtel.getZ(), 25, 0.3, 0.4, 0.3, 0.02);
         giggle(level, wichtel);
         mod.scheduler().runLater(HIDE_TICKS, () -> {
-            if (wichtel.isAlive()) wichtel.setCustomNameVisible(true);
+            if (!wichtel.isAlive()) return;
+            wichtel.setCustomNameVisible(true);
+            mod.appearance().applyWichtel(wichtel);
         });
     }
 

@@ -15,6 +15,7 @@ import de.boondocksulfur.christmas.fabric.gift.StatsManager;
 import de.boondocksulfur.christmas.fabric.integration.PlaceholderIntegration;
 import de.boondocksulfur.christmas.fabric.integration.RegionIntegration;
 import de.boondocksulfur.christmas.fabric.integration.UpdateChecker;
+import de.boondocksulfur.christmas.fabric.mob.Appearance;
 import de.boondocksulfur.christmas.fabric.mob.EventMobs;
 import de.boondocksulfur.christmas.fabric.mob.SnowmanManager;
 import de.boondocksulfur.christmas.fabric.mob.WichtelManager;
@@ -66,6 +67,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
     private final BiomeCompare compare = new BiomeCompare(this);
     private final SnowstormManager storms = new SnowstormManager(this);
     private final LootManager loot = new LootManager(this);
+    private final Appearance appearance = new Appearance(this);
     private final StatsManager stats = new StatsManager(this);
     private final GiftManager gifts = new GiftManager(this);
     private final LoadedObjectSync objectSync = new LoadedObjectSync(this);
@@ -303,6 +305,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         mobConfig = mobs;
         lang.load(dataFolder, loaded.getString("language", "en"));
         loot.reload();
+        appearance.reload();
         if (started) {
             stopFeatures(true);
             if (isActive()) startFeatures();
@@ -388,6 +391,10 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     public YamlConfig mobConfig() {
         return mobConfig;
+    }
+
+    public Appearance appearance() {
+        return appearance;
     }
 
     public WichtelManager wichtel() {

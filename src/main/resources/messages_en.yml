@@ -252,6 +252,10 @@ log:
     unknown-sound: "config.yml: unknown sound '{0}' - no sound will be played."
     world-not-found: "config.yml: snow world '{0}' is not loaded."
     invalid-timezone: "config.yml: invalid time zone '{0}' - using the server time zone."
+    unknown-appearance-mode: "{0}: unknown appearance mode '{1}' in {2} - the normal look is used (vanilla, head or model)."
+    invalid-head-texture: "{0}: {1}.headTexture is not a valid head texture - the normal look is used."
+    invalid-model: "{0}: {1}.model is not a valid model key (namespace:name) - the normal look is used."
+    invalid-decoration-model: "config.yml: '{0}' in decoration.models.{1} is not a valid model key (namespace:name) - ignored."
 
   schedule:
     enabled: "Schedule active: {0} to {1} ({2})"

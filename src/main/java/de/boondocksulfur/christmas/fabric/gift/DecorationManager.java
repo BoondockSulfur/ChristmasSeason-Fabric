@@ -106,6 +106,9 @@ public final class DecorationManager {
         ItemStack stack = new ItemStack(item);
         stack.setCount(Math.max(1, Math.min(stack.getMaxStackSize(), entry[1] == null ? 1 : Integer.parseInt(entry[1]))));
         stack.set(DataComponents.CUSTOM_NAME, mod.lang().get("entity.decoration"));
+        // Optional resource pack model per material (decoration.models)
+        net.minecraft.resources.Identifier model = mod.appearance().decorationModel(item);
+        if (model != null) stack.set(DataComponents.ITEM_MODEL, model);
 
         ItemEntity drop = new ItemEntity(level, place.getX() + 0.5, place.getY() + 0.5, place.getZ() + 0.5, stack, 0, 0, 0);
         drop.setCustomName(mod.lang().get("entity.decoration"));

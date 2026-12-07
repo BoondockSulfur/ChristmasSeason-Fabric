@@ -186,6 +186,7 @@ public final class WichtelManager {
         // Items a mob picks up on its own would vanish with it when its lifetime ends
         mob.setCanPickUpLoot(false);
         for (EquipmentSlot slot : EquipmentSlot.values()) mob.setItemSlot(slot, ItemStack.EMPTY);
+        if (isWichtel) mod.appearance().applyWichtel(mob);
         mob.addTag(tag);
         int lifetime = lifetimeSeconds(isWichtel);
         Markers.set(mob, MARK_EXPIRES, Long.toString(System.currentTimeMillis() + lifetime * 1000L));
@@ -233,6 +234,8 @@ public final class WichtelManager {
         // A restart during a hide prank or an elf flight must not keep these states
         mob.setCustomNameVisible(true);
         mob.setNoAi(false);
+        // Current look from the config (it may have changed since the mob spawned)
+        if (isWichtel) mod.appearance().applyWichtel(mob);
         if ((isWichtel ? wichtel : elves).put(mob.getUUID(), Worlds.id(level)) == null) {
             mod.debug("Adopted event mob " + mob.getType().getDescriptionId() + " " + mob.getUUID());
         }

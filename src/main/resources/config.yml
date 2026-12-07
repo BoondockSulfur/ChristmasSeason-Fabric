@@ -102,6 +102,10 @@ decoration:
     - COOKIE:5
     - SNOWBALL:12
     - SPRUCE_SAPLING:1
+  # Optional models from your resource pack per material (item_model, "namespace:name").
+  # Players without the pack see a missing texture, so only use this with a server pack.
+  #   SNOWBALL: "christmasseason:snowflake"
+  models: {}
 
 gifts:
   enabled: true

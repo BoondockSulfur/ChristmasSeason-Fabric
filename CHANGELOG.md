@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.0] - 2026-12-07
+
+### Added
+- **Custom looks:** Wichtel can wear a head with your own texture (no resource pack needed) or a resource pack model (`wichtel.appearance` in `mobs.yml`).
+- **Decorations:** decoration items can use resource pack models (`decoration.models`).
+
 ## [2.7.1] - 2026-12-02
 
 ### Changed

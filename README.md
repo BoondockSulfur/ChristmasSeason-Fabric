@@ -18,6 +18,8 @@ Server-side only: players join with a vanilla client, no client mod or resource 
 - **Wichtel** steal items and play harmless pranks, **elves** bring stolen items back, heal,
   hand out treats and grow crops, **snowmen** pelt players without damage. Players can opt out
   with `/xmasoptout`.
+- **Custom looks:** Wichtel can wear a head with your own texture (no resource pack needed) or a
+  model from your resource pack; decoration items can use resource pack models too.
 - **Advent calendar** (`/advent`) with one reward per day.
 - **Schedule:** start and end the season automatically (time zone aware).
 - **Claim protection:** no spawns, mischief or biome changes inside claims (see Integrations).
@@ -79,6 +81,21 @@ one, admin permissions require operator level 2 and player permissions are grant
 
 Missing keys are added on startup with their comments; existing values are never changed (the
 previous file is kept as `.old`). The event state is stored in `data/state.yml`.
+
+### Custom looks
+
+`wichtel.appearance` in `mobs.yml`:
+
+- `mode: head` – the Wichtel wears a player head; `headTexture` takes the *Value* (Base64) of a
+  head (e.g. from minecraft-heads.com), a `textures.minecraft.net` URL or the texture hash.
+  Every player sees it, no resource pack needed.
+- `mode: model` – the Wichtel wears an item with a model from your resource pack (`model`, e.g.
+  `christmasseason:wichtel`) and turns invisible itself. The model is shown like a helmet.
+
+`decoration.models` in `config.yml` maps decoration materials to resource pack models, e.g.
+`SNOWBALL: "christmasseason:snowflake"`. Model keys point to item model definitions
+(`assets/<namespace>/items/<name>.json`). Players without the pack see a missing texture, so use
+`model` only with a server resource pack.
 
 ## Integrations
 

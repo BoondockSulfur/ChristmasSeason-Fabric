@@ -40,6 +40,19 @@ wichtel:
     doorsAndCandles: true   # opens or closes a wooden door, trapdoor or gate, blows out candles
     hide: true              # turns invisible for 5 s
 
+  # Custom look, the Wichtel stays a baby zombie underneath
+  #   vanilla: normal baby zombie
+  #   head:    wears a player head with your texture - works for every player, no resource pack
+  #            headTexture: the "Value" (Base64) of a head, e.g. from minecraft-heads.com,
+  #            a textures.minecraft.net URL or just the texture hash
+  #   model:   wears an item with a model from your resource pack (item_model "namespace:name");
+  #            the zombie itself turns invisible, so the model is the whole Wichtel. Players
+  #            without the pack see a missing texture.
+  appearance:
+    mode: vanilla
+    headTexture: ""
+    model: ""
+
 elves:
   enabled: true
   spawnIntervalSeconds: 60
