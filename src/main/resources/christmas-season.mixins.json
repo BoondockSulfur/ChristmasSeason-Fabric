@@ -17,7 +17,8 @@
     "MobMixin",
     "ServerExplosionMixin",
     "ServerLevelPrecipitationMixin",
-    "SnowGolemMixin"
+    "SnowGolemMixin",
+    "TextDisplayAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

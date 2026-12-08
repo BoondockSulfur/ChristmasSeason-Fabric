@@ -10,6 +10,7 @@ import de.boondocksulfur.christmas.fabric.config.ConfigSection;
 import de.boondocksulfur.christmas.fabric.gift.LootManager;
 import de.boondocksulfur.christmas.fabric.mixin.DisplayAccessor;
 import de.boondocksulfur.christmas.fabric.mixin.ItemDisplayAccessor;
+import de.boondocksulfur.christmas.fabric.mixin.TextDisplayAccessor;
 import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
@@ -128,6 +129,8 @@ public final class Appearance {
 
     /** The animation task runs every other tick. */
     private static final int PERIOD = 2;
+    /** Height of the name above the mob's top, like a vanilla name tag. */
+    private static final float NAME_HEIGHT = 0.3f;
     private static final float WING_OPEN = 70f;
     private static final float WING_CLOSED = 15f;
     /** Ticks for one hover cycle up and down. */
@@ -144,7 +147,7 @@ public final class Appearance {
     /** Rotation and animation task per vehicle. */
     private final Map<UUID, TaskScheduler.Task> animations = new HashMap<>();
     /** Look displays per vehicle, also those that failed to mount. */
-    private final Map<UUID, List<Display.ItemDisplay>> carried = new HashMap<>();
+    private final Map<UUID, List<Display>> carried = new HashMap<>();
 
     public Appearance(ChristmasSeasonMod mod) {
         this.mod = mod;
@@ -418,7 +421,7 @@ public final class Appearance {
 
     /** @return {@code true} for a look display (mob passenger or gift look) */
     public static boolean isLookDisplay(Entity entity) {
-        return entity instanceof Display.ItemDisplay
+        return entity instanceof Display
                 && (entity.entityTags().contains(TAG_LOOK_MOB) || entity.entityTags().contains(TAG_LOOK_GIFT));
     }
 
@@ -437,7 +440,12 @@ public final class Appearance {
         }
         TaskScheduler.Task task = animations.remove(entity.getUUID());
         if (task != null) task.cancel();
-        carried.remove(entity.getUUID());
+        List<Display> own = carried.remove(entity.getUUID());
+        // Removed for good (cleanup, death): its look goes along. A chunk unload keeps it with
+        // the chunk, where it is discarded as stale on the next load.
+        if (own != null && entity.getRemovalReason() != null && entity.getRemovalReason().shouldDestroy()) {
+            mod.scheduler().runSync(() -> own.forEach(d -> { if (!d.isRemoved()) d.discard(); }));
+        }
     }
 
     /** Cancels all animation tasks (server stop); adoption re-arms them. */
@@ -484,14 +492,32 @@ public final class Appearance {
         // The passenger seat is on top of the mob: centre the look on its body
         float baseY = -vehicle.getBbHeight() / 2f + look.offsetY();
         Animation anim = look.animation();
-        List<Display.ItemDisplay> displays = new ArrayList<>(3);
+        List<Display> displays = new ArrayList<>(4);
         displays.add(passenger(level, vehicle, look.item(), transformation(look, baseY)));
         if (!anim.wings().isEmpty()) {
             displays.add(passenger(level, vehicle, anim.wings(), wingTransformation(look, baseY, false, WING_CLOSED)));
             displays.add(passenger(level, vehicle, anim.wings(), wingTransformation(look, baseY, true, WING_CLOSED)));
         }
+        // An invisible mob shows no name tag: the name rides along as text
+        if (vehicle.isCustomNameVisible() && vehicle.getCustomName() != null) displays.add(namePassenger(level, vehicle));
         carried.put(vehicle.getUUID(), displays);
         startAnimation(vehicle, look, baseY, displays);
+    }
+
+    private Display.TextDisplay namePassenger(ServerLevel level, Mob vehicle) {
+        Display.TextDisplay display = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, level);
+        ((TextDisplayAccessor) display).christmasSeason$setText(vehicle.getCustomName());
+        DisplayAccessor accessor = (DisplayAccessor) display;
+        accessor.christmasSeason$setBillboardConstraints(Display.BillboardConstraints.CENTER);
+        accessor.christmasSeason$setPosRotInterpolationDuration(PERIOD);
+        accessor.christmasSeason$setTransformation(new Transformation(new Vector3f(0f, NAME_HEIGHT, 0f),
+                new Quaternionf(), new Vector3f(1f, 1f, 1f), new Quaternionf()));
+        display.addTag(TAG_LOOK_MOB);
+        display.snapTo(vehicle.getX(), vehicle.getY(), vehicle.getZ(), 0f, 0f);
+        liveDisplays.add(display.getUUID());
+        level.addFreshEntity(display);
+        display.startRiding(vehicle, true, false);
+        return display;
     }
 
     private Display.ItemDisplay passenger(ServerLevel level, Mob vehicle, ItemStack item, Transformation transformation) {
@@ -523,7 +549,7 @@ public final class Appearance {
     public void removePassengers(Entity vehicle) {
         TaskScheduler.Task task = animations.remove(vehicle.getUUID());
         if (task != null) task.cancel();
-        List<Display.ItemDisplay> own = carried.remove(vehicle.getUUID());
+        List<Display> own = carried.remove(vehicle.getUUID());
         if (own != null) own.forEach(d -> { if (!d.isRemoved()) d.discard(); });
         for (Entity passenger : List.copyOf(vehicle.getPassengers())) {
             if (passenger.entityTags().contains(TAG_LOOK_MOB)) passenger.discard();
@@ -536,7 +562,7 @@ public final class Appearance {
      * between them, so a few small packets per second give a smooth movement. A vehicle that
      * dies or leaves the world takes its displays along.
      */
-    private void startAnimation(Mob vehicle, Look look, float baseY, List<Display.ItemDisplay> displays) {
+    private void startAnimation(Mob vehicle, Look look, float baseY, List<Display> displays) {
         UUID id = vehicle.getUUID();
         Animation anim = look.animation();
         int step = anim.flapTicks();
@@ -551,7 +577,7 @@ public final class Appearance {
                 return;
             }
             float yaw = vehicle.yBodyRot;
-            for (Display.ItemDisplay d : displays) d.setYRot(yaw);
+            for (Display d : displays) d.setYRot(yaw);
             if (!anim.moves()) return;
 
             tick[0] += PERIOD;
@@ -559,7 +585,7 @@ public final class Appearance {
             int stroke = tick[0] / step;
             float y = baseY + anim.bob() * (float) Math.sin(2 * Math.PI * tick[0] / BOB_PERIOD);
             interpolate(displays.get(0), transformation(look, y), step);
-            if (displays.size() == 3) {
+            if (!anim.wings().isEmpty()) {
                 float open = stroke % 2 == 0 ? WING_OPEN : WING_CLOSED;
                 interpolate(displays.get(1), wingTransformation(look, y, false, open), step);
                 interpolate(displays.get(2), wingTransformation(look, y, true, open), step);
@@ -569,7 +595,7 @@ public final class Appearance {
         if (old != null) old.cancel();
     }
 
-    private static void interpolate(Display.ItemDisplay display, Transformation target, int ticks) {
+    private static void interpolate(Display display, Transformation target, int ticks) {
         DisplayAccessor accessor = (DisplayAccessor) display;
         accessor.christmasSeason$setInterpolationDelay(0);
         accessor.christmasSeason$setInterpolationDuration(ticks);

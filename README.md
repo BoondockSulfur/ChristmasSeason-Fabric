@@ -92,9 +92,9 @@ previous file is kept as `.old`). The event state is stored in `data/state.yml`.
   minecraft-heads.com), a `textures.minecraft.net` URL or the texture hash. Every player sees
   it, no resource pack needed.
 - `mode: model` – an item with a model from your resource pack (`model`, e.g.
-  `christmasseason:elf`). Elves and snowmen turn invisible and carry the model; `scale`,
-  `offsetY`, `bob` (hover) and, for elves, `wings` (model, `offsetY`, `offsetBack`,
-  `strokeTicks`) adjust it.
+  `christmasseason:elf`). Elves and snowmen turn invisible and carry the model, their name
+  stays visible; `scale`, `offsetY`, `bob` (hover) and, for elves, `wings` (model, `offsetY`,
+  `offsetBack`, `strokeTicks`) adjust it.
 - Wichtel: the look is worn on the head. `outfit` dresses them in dyed leather (`helmet`,
   `chestplate`, `leggings`, `boots` as `#RRGGBB`) and/or an `equipment` texture from the pack,
   without armor points. With `mode: model` the zombie is hidden unless `hideZombie: false`.
