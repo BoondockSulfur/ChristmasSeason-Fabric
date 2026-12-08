@@ -76,6 +76,8 @@ public final class Appearance {
     public static final String TAG_LOOK_MOB = "XMAS_LOOK_MOB";
     /** Display above a gift barrel. */
     public static final String TAG_LOOK_GIFT = "XMAS_LOOK_GIFT";
+    /** Event mob whose look replaces its body: kept invisible. */
+    public static final String TAG_HIDDEN = "XMAS_LOOK_HIDDEN";
     /** Custom data key of the gift item a broken gift barrel drops. */
     public static final String GIFT_ITEM_KEY = "christmas-season:gift-item";
 
@@ -141,6 +143,8 @@ public final class Appearance {
     private final Set<UUID> liveDisplays = new HashSet<>();
     /** Rotation and animation task per vehicle. */
     private final Map<UUID, TaskScheduler.Task> animations = new HashMap<>();
+    /** Look displays per vehicle, also those that failed to mount. */
+    private final Map<UUID, List<Display.ItemDisplay>> carried = new HashMap<>();
 
     public Appearance(ChristmasSeasonMod mod) {
         this.mod = mod;
@@ -395,7 +399,14 @@ public final class Appearance {
         zombie.setItemSlot(EquipmentSlot.LEGS, outfit.leggings().copy());
         zombie.setItemSlot(EquipmentSlot.FEET, outfit.boots().copy());
         for (EquipmentSlot slot : ARMOR) zombie.setDropChance(slot, 0f);
-        zombie.setInvisible(hidden);
+        setHidden(zombie, hidden);
+    }
+
+    /** Hides or shows a mob; vanilla would make it visible again on its next tick. */
+    private static void setHidden(Mob mob, boolean hidden) {
+        if (hidden) mob.addTag(TAG_HIDDEN);
+        else mob.removeTag(TAG_HIDDEN);
+        mob.setInvisible(hidden);
     }
 
     /** Takes off everything {@link #applyWichtel} puts on, e.g. while a Wichtel hides. */
@@ -426,12 +437,14 @@ public final class Appearance {
         }
         TaskScheduler.Task task = animations.remove(entity.getUUID());
         if (task != null) task.cancel();
+        carried.remove(entity.getUUID());
     }
 
     /** Cancels all animation tasks (server stop); adoption re-arms them. */
     public void stop() {
         for (TaskScheduler.Task task : animations.values()) task.cancel();
         animations.clear();
+        carried.clear();
     }
 
     private Display.ItemDisplay createDisplay(ServerLevel level, double x, double y, double z, float yaw,
@@ -465,7 +478,7 @@ public final class Appearance {
     public void attachPassenger(Mob vehicle, Kind kind) {
         removePassengers(vehicle);
         Look look = look(kind);
-        vehicle.setInvisible(look.custom());
+        setHidden(vehicle, look.custom());
         if (!look.custom() || !(vehicle.level() instanceof ServerLevel level)) return;
 
         // The passenger seat is on top of the mob: centre the look on its body
@@ -477,6 +490,7 @@ public final class Appearance {
             displays.add(passenger(level, vehicle, anim.wings(), wingTransformation(look, baseY, false, WING_CLOSED)));
             displays.add(passenger(level, vehicle, anim.wings(), wingTransformation(look, baseY, true, WING_CLOSED)));
         }
+        carried.put(vehicle.getUUID(), displays);
         startAnimation(vehicle, look, baseY, displays);
     }
 
@@ -509,6 +523,8 @@ public final class Appearance {
     public void removePassengers(Entity vehicle) {
         TaskScheduler.Task task = animations.remove(vehicle.getUUID());
         if (task != null) task.cancel();
+        List<Display.ItemDisplay> own = carried.remove(vehicle.getUUID());
+        if (own != null) own.forEach(d -> { if (!d.isRemoved()) d.discard(); });
         for (Entity passenger : List.copyOf(vehicle.getPassengers())) {
             if (passenger.entityTags().contains(TAG_LOOK_MOB)) passenger.discard();
         }
@@ -531,6 +547,7 @@ public final class Appearance {
                 displays.forEach(d -> { if (!d.isRemoved()) d.discard(); });
                 if (self[0] != null) self[0].cancel();
                 animations.remove(id, self[0]);
+                carried.remove(id, displays);
                 return;
             }
             float yaw = vehicle.yBodyRot;

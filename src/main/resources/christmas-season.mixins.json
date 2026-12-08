@@ -13,6 +13,7 @@
     "ItemDisplayAccessor",
     "ItemEntityAccessor",
     "ItemFrameAccessor",
+    "LivingEntityMixin",
     "MobMixin",
     "ServerExplosionMixin",
     "ServerLevelPrecipitationMixin",

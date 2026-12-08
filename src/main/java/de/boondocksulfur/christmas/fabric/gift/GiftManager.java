@@ -324,13 +324,16 @@ public final class GiftManager {
         if (!state.is(Blocks.BARREL)) return;
         ItemStack giftItem = mod.appearance().giftItem(lang.get("entity.gift-chest"));
         if (giftItem == null) return;
-        for (ItemEntity drop : level.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(0.5))) {
-            ItemStack stack = drop.getItem();
-            if (drop.tickCount == 0 && stack.is(Items.BARREL) && stack.getCount() == 1 && !isGiftItem(stack)) {
-                drop.setItem(giftItem);
-                return;
+        // The block drops its item only after this event
+        mod.scheduler().runSync(() -> {
+            for (ItemEntity drop : level.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(0.5))) {
+                ItemStack stack = drop.getItem();
+                if (drop.tickCount <= 2 && stack.is(Items.BARREL) && stack.getCount() == 1 && !isGiftItem(stack)) {
+                    drop.setItem(giftItem);
+                    return;
+                }
             }
-        }
+        });
     }
 
     /** A gift or decoration gift is gone (broken or blown up): stop tracking it and remove its look. */
