@@ -37,6 +37,7 @@ import java.util.concurrent.ThreadLocalRandom;
  *     lore: ["&amp;7Found under the tree"]
  *     enchantments: {sharpness: 2, unbreaking: 1}
  *     glow: true
+ *     model: "christmasseason:icicle"   # item_model from the resource pack
  *     commands: ["give %player% minecraft:emerald 4"]   # advent rewards only
  * </pre>
  * Item and enchantment names are vanilla names ({@code DIAMOND}, {@code diamond}) or
@@ -46,7 +47,7 @@ public final class LootManager {
 
     /** One parsed loot entry; {@code item == null} for command-only entries. */
     public record LootEntry(Item item, int minAmount, int maxAmount, double weight, String name, List<String> lore,
-                            Map<String, Integer> enchantments, boolean glow, List<String> commands) {
+                            Map<String, Integer> enchantments, boolean glow, List<String> commands, Identifier model) {
         public boolean isCommandOnly() {
             return item == null;
         }
@@ -89,7 +90,7 @@ public final class LootManager {
                 return null;
             }
             int amount = split[1] == null ? 1 : Math.max(1, Integer.parseInt(split[1]));
-            return new LootEntry(item, amount, amount, 1.0, null, List.of(), Map.of(), false, List.of());
+            return new LootEntry(item, amount, amount, 1.0, null, List.of(), Map.of(), false, List.of(), null);
         }
         if (o instanceof Map<?, ?> map) {
             List<String> commands = toStringList(map.get("commands"));
@@ -116,7 +117,12 @@ public final class LootManager {
                     enchantments.put(String.valueOf(e.getKey()), level);
                 }
             }
-            return new LootEntry(item, amount[0], amount[1], weight, name, toStringList(map.get("lore")), enchantments, glow, commands);
+            Identifier model = null;
+            if (map.get("model") != null) {
+                model = de.boondocksulfur.christmas.fabric.mob.Appearance.parseModelKey(String.valueOf(map.get("model")));
+                if (model == null) mod.lang().logWarning("log.config.invalid-loot-model", String.valueOf(map.get("model")), path);
+            }
+            return new LootEntry(item, amount[0], amount[1], weight, name, toStringList(map.get("lore")), enchantments, glow, commands, model);
         }
         mod.lang().logWarning("log.config.loot-entry-invalid", path);
         return null;
@@ -220,6 +226,7 @@ public final class LootManager {
             }
         }
         if (entry.glow()) stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+        if (entry.model() != null) stack.set(DataComponents.ITEM_MODEL, entry.model());
         return stack;
     }
 

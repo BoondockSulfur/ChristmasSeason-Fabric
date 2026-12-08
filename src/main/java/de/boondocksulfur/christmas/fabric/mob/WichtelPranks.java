@@ -173,8 +173,8 @@ final class WichtelPranks {
     private void hide(ServerLevel level, Mob wichtel) {
         wichtel.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, HIDE_TICKS, 0, false, false, false), null);
         wichtel.setCustomNameVisible(false);
-        // A custom look on the head would stay visible
-        wichtel.setItemSlot(EquipmentSlot.HEAD, ItemStack.EMPTY);
+        // A custom head or outfit would stay visible
+        Appearance.stripWichtel(wichtel);
         level.sendParticles(ParticleTypes.SNOWFLAKE, wichtel.getX(), wichtel.getY() + 0.5, wichtel.getZ(), 25, 0.3, 0.4, 0.3, 0.02);
         giggle(level, wichtel);
         mod.scheduler().runLater(HIDE_TICKS, () -> {

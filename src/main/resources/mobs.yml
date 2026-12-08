@@ -48,10 +48,26 @@ wichtel:
   #   model:   wears an item with a model from your resource pack (item_model "namespace:name");
   #            the zombie itself turns invisible, so the model is the whole Wichtel. Players
   #            without the pack see a missing texture.
+  #            hideZombie: false keeps the zombie visible with its outfit; the model is then
+  #            worn as a head (e.g. a face with a pointed hat) and turns with it.
+  #   outfit:  clothes on top of vanilla or head (with model only if hideZombie is off). No armor,
+  #            never dropped. A head look replaces the outfit's helmet.
+  #            helmet/chestplate/leggings/boots: dyed leather as hex color (e.g. "#2E7D32"),
+  #            empty = not worn.
+  #            equipment: an equipment texture from your resource pack ("namespace:name" for
+  #            assets/namespace/equipment/name.json). It is worn on all four pieces, so the pack
+  #            can give the Wichtel a complete look that moves with it.
   appearance:
     mode: vanilla
     headTexture: ""
     model: ""
+    hideZombie: true
+    outfit:
+      helmet: ""
+      chestplate: ""
+      leggings: ""
+      boots: ""
+      equipment: ""
 
 elves:
   enabled: true
@@ -80,6 +96,27 @@ elves:
       - CAKE:1
     growCrops: true         # crops nearby grow one stage
 
+  # Custom look (see wichtel.appearance): the allay turns invisible and carries the look on top.
+  # A model does not move by itself, so it can hover and flap wings:
+  #   scale/offsetY: size and height of the look
+  #   bob:           hover height in blocks (e.g. 0.08), 0 = still
+  #   wings.model:   wing model from your resource pack, drawn from the model centre towards +X;
+  #                  it is shown twice (left and right) and flaps. Empty = no wings.
+  #   wings.offsetY / offsetBack: hinge position relative to the look's centre, in blocks
+  #   wings.strokeTicks: ticks per wing stroke, lower = faster
+  appearance:
+    mode: vanilla
+    headTexture: ""
+    model: ""
+    scale: 1.0
+    offsetY: 0.0
+    bob: 0.0
+    wings:
+      model: ""
+      offsetY: 0.05
+      offsetBack: 0.1
+      strokeTicks: 4
+
 snowmen:
   enabled: true
   spawnIntervalSeconds: 45
@@ -91,4 +128,15 @@ snowmen:
   attackChance: 0.5         # chance per interval to throw
   range: 12.0
   attackPlayers: true       # opted-out players and xmas.bypass.snowmen are never targeted
-  attackMobs: true
+  attackMobs: true          # hostile mobs except creepers (they would blow holes into the ground)
+
+  # Custom look (see wichtel.appearance): the snow golem turns invisible and carries the look on top.
+  # scale/offsetY: size and height of the look; bob: hover height in blocks, 0 = still
+  # (wings work as for elves).
+  appearance:
+    mode: vanilla
+    headTexture: ""
+    model: ""
+    scale: 1.0
+    offsetY: 0.0
+    bob: 0.0

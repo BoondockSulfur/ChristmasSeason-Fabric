@@ -21,12 +21,17 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.item.ItemStack;
@@ -41,7 +46,8 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Spawns gift chests near players and removes them after their lifetime.
+ * Spawns gifts near players and removes them after their lifetime. Gifts are chests, trapped
+ * chests or barrels under a custom look (see {@link de.boondocksulfur.christmas.fabric.mob.Appearance}).
  *
  * <p>Every gift chest carries a marker with its expiry time, so the mod recognises its own
  * chests after a restart (adoption) and never deletes a player's chest that happens to stand
@@ -54,6 +60,8 @@ public final class GiftManager {
     private static final String MARK_EXPIRES = "gift-expires";
     /** Layers of the snow layer the chest replaced (absent = none). */
     private static final String MARK_SNOW = "gift-snow";
+    /** A gift barrel placed by a player from a gift item: keeps its look, never expires. */
+    private static final String MARK_DECOR = "gift-decor";
 
     private final ChristmasSeasonMod mod;
     private final LanguageManager lang;
@@ -175,12 +183,13 @@ public final class GiftManager {
     // --------------------------------------------------------------- spawning
 
     /**
-     * Places a gift chest at {@code pos}.
+     * Places a gift at {@code pos}.
      *
      * @return {@code false} if a chest stands next to it (never merge with a player's chest)
      */
     public boolean spawnGift(ServerLevel level, BlockPos pos) {
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
+        Block type = mod.appearance().giftBlock();
+        for (Direction dir : type == Blocks.BARREL ? new Direction[0] : Direction.Plane.HORIZONTAL.stream().toArray(Direction[]::new)) {
             BlockState neighbour = level.getBlockState(pos.relative(dir));
             if (neighbour.is(Blocks.CHEST) || neighbour.is(Blocks.TRAPPED_CHEST)) {
                 mod.debug("Gift spawn skipped: chest next to " + pos.toShortString());
@@ -194,8 +203,11 @@ public final class GiftManager {
         }
         if (!ChristmasSeasonEvents.ALLOW_GIFT_SPAWN.invoker().allowGiftSpawn(level, pos)) return false;
         int replacedSnow = replaced.is(Blocks.SNOW) ? replaced.getValue(SnowLayerBlock.LAYERS) : 0;
-        level.setBlock(pos, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS);
-        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
+        BlockState state = type == Blocks.BARREL
+                ? Blocks.BARREL.defaultBlockState().setValue(BarrelBlock.FACING, Direction.UP)
+                : type.defaultBlockState();
+        level.setBlock(pos, state, Block.UPDATE_CLIENTS);
+        if (!(level.getBlockEntity(pos) instanceof RandomizableContainerBlockEntity chest)) return false;
 
         chest.applyComponents(DataComponentMap.builder().set(DataComponents.CUSTOM_NAME, lang.get("entity.gift-chest")).build(),
                 DataComponentPatch.EMPTY);
@@ -206,6 +218,7 @@ public final class GiftManager {
         fill(chest);
         chest.setChanged();
         tracked.put(new GiftPos(Worlds.id(level), pos.immutable()), expires);
+        refreshLook(level, pos);
 
         if (config().getBoolean("gifts.broadcastOnSpawn", true) && claimBroadcastSlot()) {
             level.getServer().getPlayerList().broadcastSystemMessage(lang.get("broadcast.gift-spawned",
@@ -227,7 +240,7 @@ public final class GiftManager {
     }
 
     /** Fills the chest from the three loot tables ({@code gifts.contents.*}). */
-    private void fill(ChestBlockEntity chest) {
+    private void fill(RandomizableContainerBlockEntity chest) {
         LootManager loot = mod.loot();
         List<LootManager.LootEntry> common = loot.getList("gifts.lootTables.common");
         List<LootManager.LootEntry> extra = loot.getList("gifts.lootTables.extra");
@@ -246,7 +259,7 @@ public final class GiftManager {
         for (int i = 0; i < rares; i++) add(chest, loot, rare);
     }
 
-    private static void add(ChestBlockEntity chest, LootManager loot, List<LootManager.LootEntry> list) {
+    private static void add(RandomizableContainerBlockEntity chest, LootManager loot, List<LootManager.LootEntry> list) {
         LootManager.LootEntry entry = loot.pick(list);
         if (entry == null) return;
         ItemStack stack = loot.build(entry);
@@ -269,11 +282,65 @@ public final class GiftManager {
     // --------------------------------------------------------------- opening
 
     public static boolean isGiftChest(BlockEntity blockEntity) {
-        return blockEntity instanceof ChestBlockEntity && Markers.has(blockEntity, MARK_GIFT);
+        return blockEntity instanceof RandomizableContainerBlockEntity && Markers.has(blockEntity, MARK_GIFT);
     }
 
-    /** First player to open a gift chest: statistics, effects, message. */
-    public void onOpen(ServerPlayer player, ChestBlockEntity chest) {
+    /** @return {@code true} for a decoration gift a player placed from a gift item */
+    public static boolean isDecorGift(BlockEntity blockEntity) {
+        return blockEntity instanceof RandomizableContainerBlockEntity && blockEntity.getBlockState().is(Blocks.BARREL)
+                && Markers.has(blockEntity, MARK_DECOR);
+    }
+
+    /** @return {@code true} for the item a broken gift barrel drops */
+    public static boolean isGiftItem(ItemStack stack) {
+        return stack.is(Items.BARREL)
+                && stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag().contains(de.boondocksulfur.christmas.fabric.mob.Appearance.GIFT_ITEM_KEY);
+    }
+
+    /** Barrels carry the custom look; chests never get a display (their lid would poke through). */
+    private void refreshLook(ServerLevel level, BlockPos pos) {
+        if (level.getBlockState(pos).is(Blocks.BARREL)) mod.appearance().ensureGiftDisplay(level, pos);
+    }
+
+    /** Turns a barrel placed from a gift item into a decoration gift. */
+    public void placeDecorGift(ServerLevel level, BlockPos pos) {
+        if (!(level.getBlockEntity(pos) instanceof RandomizableContainerBlockEntity barrel)) return;
+        Markers.set(barrel, MARK_DECOR, "1");
+        barrel.applyComponents(DataComponentMap.builder().set(DataComponents.CUSTOM_NAME, lang.get("entity.gift-chest")).build(),
+                DataComponentPatch.EMPTY);
+        barrel.setChanged();
+        mod.appearance().ensureGiftDisplay(level, pos);
+    }
+
+    /**
+     * A player broke a block: a gift stops being tracked and loses its look; a gift barrel drops a
+     * gift item instead of a plain barrel (the contents drop as usual).
+     */
+    public void onBroken(ServerLevel level, BlockPos pos, BlockState state, BlockEntity blockEntity) {
+        boolean gift = isGiftChest(blockEntity);
+        boolean decor = isDecorGift(blockEntity);
+        if (!gift && !decor) return;
+        onDestroyed(level, pos);
+        if (!state.is(Blocks.BARREL)) return;
+        ItemStack giftItem = mod.appearance().giftItem(lang.get("entity.gift-chest"));
+        if (giftItem == null) return;
+        for (ItemEntity drop : level.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(0.5))) {
+            ItemStack stack = drop.getItem();
+            if (drop.tickCount == 0 && stack.is(Items.BARREL) && stack.getCount() == 1 && !isGiftItem(stack)) {
+                drop.setItem(giftItem);
+                return;
+            }
+        }
+    }
+
+    /** A gift or decoration gift is gone (broken or blown up): stop tracking it and remove its look. */
+    public void onDestroyed(ServerLevel level, BlockPos pos) {
+        tracked.remove(new GiftPos(Worlds.id(level), pos.immutable()));
+        mod.appearance().removeGiftDisplay(level, pos);
+    }
+
+    /** First player to open a gift: statistics, effects, message. */
+    public void onOpen(ServerPlayer player, RandomizableContainerBlockEntity chest) {
         if (!isGiftChest(chest) || Markers.has(chest, MARK_OPENED)) return;
         Markers.set(chest, MARK_OPENED, "1");
         chest.setChanged();
@@ -320,7 +387,8 @@ public final class GiftManager {
      * the ground below loses its snowy top.
      */
     private void removeIfGift(ServerLevel level, BlockPos pos) {
-        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest) || !isGiftChest(chest)) return;
+        if (!(level.getBlockEntity(pos) instanceof RandomizableContainerBlockEntity chest) || !isGiftChest(chest)) return;
+        mod.appearance().removeGiftDisplay(level, pos);
         int layers = 0;
         try {
             String mark = Markers.get(chest, MARK_SNOW);
@@ -347,9 +415,13 @@ public final class GiftManager {
      */
     public void syncChunk(ServerLevel level, LevelChunk chunk, boolean active) {
         List<BlockPos> gifts = new ArrayList<>();
+        List<BlockPos> decor = new ArrayList<>();
         for (Map.Entry<BlockPos, BlockEntity> e : chunk.getBlockEntities().entrySet()) {
             if (isGiftChest(e.getValue())) gifts.add(e.getKey().immutable());
+            else if (isDecorGift(e.getValue())) decor.add(e.getKey().immutable());
         }
+        // Decoration gifts belong to players and keep their look independent of the event
+        for (BlockPos pos : decor) mod.appearance().ensureGiftDisplay(level, pos);
         long now = System.currentTimeMillis();
         String world = Worlds.id(level);
         for (BlockPos pos : gifts) {
@@ -359,9 +431,10 @@ public final class GiftManager {
                 tracked.remove(key);
                 removeIfGift(level, pos);
                 mod.debug("Removed gift chest at " + pos.toShortString());
-            } else if (!tracked.containsKey(key)) {
-                tracked.put(key, expires);
-                mod.debug("Adopted gift chest at " + pos.toShortString());
+            } else {
+                // Look displays do not survive a chunk unload: recreate it
+                refreshLook(level, pos);
+                if (tracked.put(key, expires) == null) mod.debug("Adopted gift chest at " + pos.toShortString());
             }
         }
     }

@@ -256,6 +256,9 @@ log:
     invalid-head-texture: "{0}: {1}.headTexture ist keine gültige Kopftextur - das normale Aussehen wird verwendet."
     invalid-model: "{0}: {1}.model ist kein gültiger Modell-Schlüssel (namespace:name) - das normale Aussehen wird verwendet."
     invalid-decoration-model: "config.yml: '{0}' in decoration.models.{1} ist kein gültiger Modell-Schlüssel (namespace:name) - wird ignoriert."
+    invalid-outfit-color: "{0}: {1} = {2} ist keine Farbe (#RRGGBB) - dieses Teil wird nicht getragen."
+    invalid-outfit-equipment: "{0}: {1} = {2} ist kein gültiger Schlüssel (namespace:name) - die Kleidung wird ohne getragen."
+    invalid-loot-model: "config.yml: '{0}' in {1} ist kein gültiger Modell-Schlüssel (namespace:name) - wird ignoriert."
 
   schedule:
     enabled: "Zeitplan aktiv: {0} bis {1} ({2})"

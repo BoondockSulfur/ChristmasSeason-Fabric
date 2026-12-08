@@ -1,10 +1,16 @@
 # Changelog
 
-## [2.8.0] - 2026-12-07
+## [2.8.0] - 2026-12-08
 
 ### Added
-- **Custom looks:** Wichtel can wear a head with your own texture (no resource pack needed) or a resource pack model (`wichtel.appearance` in `mobs.yml`).
-- **Decorations:** decoration items can use resource pack models (`decoration.models`).
+- **Custom looks:** Wichtel, elves, snowmen and gifts can use a head texture or a resource pack model (`appearance` in `mobs.yml` and `config.yml`).
+- **Wichtel outfit:** dyed leather or a resource pack equipment texture without armor points; `hideZombie` for model mode.
+- **Elves:** hover (`bob`) and flapping wings (`wings`).
+- **Gifts:** `trapped_chest` mode; gifts with a look drop a gift item that can be placed as decoration.
+- **Decorations and loot:** decoration items (`decoration.models`) and loot entries (`model`) can use resource pack models; decoration items with a model cannot be placed.
+
+### Fixed
+- Snowmen no longer attack creepers.
 
 ## [2.7.1] - 2026-12-02
 

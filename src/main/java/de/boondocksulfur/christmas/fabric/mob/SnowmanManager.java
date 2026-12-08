@@ -17,6 +17,7 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.animal.golem.SnowGolem;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
 
 import java.util.ArrayList;
@@ -109,6 +110,7 @@ public final class SnowmanManager {
         if (lifetime > 0) Markers.set(golem, MARK_EXPIRES, Long.toString(System.currentTimeMillis() + lifetime * 1000L));
         level.addFreshEntity(golem);
         tracked.put(golem.getUUID(), world);
+        mod.appearance().attachPassenger(golem, Appearance.Kind.SNOWMAN);
     }
 
     // --------------------------------------------------------------- tracking
@@ -119,6 +121,7 @@ public final class SnowmanManager {
             remove(entity);
             return;
         }
+        if (entity instanceof SnowGolem golem) mod.appearance().attachPassenger(golem, Appearance.Kind.SNOWMAN);
         if (tracked.put(entity.getUUID(), Worlds.id(level)) == null) mod.debug("Adopted snowman " + entity.getUUID());
     }
 
@@ -197,7 +200,8 @@ public final class SnowmanManager {
                     // Spectators, players with the bypass permission and opted-out players are never targeted
                     if (!attackPlayers || p.isSpectator() || Perms.hasBypass(p, Perms.BYPASS_SNOWMEN)
                             || OptOut.isOptedOut(p, OptOut.Category.SNOWMEN)) continue;
-                } else if (!attackMobs || !(e instanceof Enemy)) {
+                } else if (!attackMobs || !(e instanceof Enemy) || e instanceof Creeper) {
+                    // A creeper hit by a snowball would come over and blow a hole into the ground
                     continue;
                 }
                 double d = e.distanceToSqr(golem);

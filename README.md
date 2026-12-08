@@ -18,8 +18,10 @@ Server-side only: players join with a vanilla client, no client mod or resource 
 - **Wichtel** steal items and play harmless pranks, **elves** bring stolen items back, heal,
   hand out treats and grow crops, **snowmen** pelt players without damage. Players can opt out
   with `/xmasoptout`.
-- **Custom looks:** Wichtel can wear a head with your own texture (no resource pack needed) or a
-  model from your resource pack; decoration items can use resource pack models too.
+- **Custom looks:** Wichtel, elves, snowmen and gifts can wear a head with your own texture (no
+  resource pack needed) or a model from your resource pack; elves can hover and flap wings,
+  gifts can drop as decoration items; decoration and loot items can use models too. An example
+  resource pack is included in the plugin repository.
 - **Advent calendar** (`/advent`) with one reward per day.
 - **Schedule:** start and end the season automatically (time zone aware).
 - **Claim protection:** no spawns, mischief or biome changes inside claims (see Integrations).
@@ -84,18 +86,27 @@ previous file is kept as `.old`). The event state is stored in `data/state.yml`.
 
 ### Custom looks
 
-`wichtel.appearance` in `mobs.yml`:
+`appearance` sections: `wichtel`, `elves`, `snowmen` in `mobs.yml`, `gifts` in `config.yml`.
 
-- `mode: head` – the Wichtel wears a player head; `headTexture` takes the *Value* (Base64) of a
-  head (e.g. from minecraft-heads.com), a `textures.minecraft.net` URL or the texture hash.
-  Every player sees it, no resource pack needed.
-- `mode: model` – the Wichtel wears an item with a model from your resource pack (`model`, e.g.
-  `christmasseason:wichtel`) and turns invisible itself. The model is shown like a helmet.
+- `mode: head` – a player head; `headTexture` takes the *Value* (Base64) of a head (e.g. from
+  minecraft-heads.com), a `textures.minecraft.net` URL or the texture hash. Every player sees
+  it, no resource pack needed.
+- `mode: model` – an item with a model from your resource pack (`model`, e.g.
+  `christmasseason:elf`). Elves and snowmen turn invisible and carry the model; `scale`,
+  `offsetY`, `bob` (hover) and, for elves, `wings` (model, `offsetY`, `offsetBack`,
+  `strokeTicks`) adjust it.
+- Wichtel: the look is worn on the head. `outfit` dresses them in dyed leather (`helmet`,
+  `chestplate`, `leggings`, `boots` as `#RRGGBB`) and/or an `equipment` texture from the pack,
+  without armor points. With `mode: model` the zombie is hidden unless `hideZombie: false`.
+- Gifts: `mode: trapped_chest` makes gifts trapped chests, so the pack can give them their own
+  chest texture. With a head or model gifts are barrels under the look; broken, they drop a gift
+  item that can be placed again as a decoration gift.
 
 `decoration.models` in `config.yml` maps decoration materials to resource pack models, e.g.
-`SNOWBALL: "christmasseason:snowflake"`. Model keys point to item model definitions
-(`assets/<namespace>/items/<name>.json`). Players without the pack see a missing texture, so use
-`model` only with a server resource pack.
+`MELON_SLICE: "christmasseason:candy_cane"`; loot entries take `model` as well. Items with a
+model cannot be placed as blocks, so a food item as base makes the decoration edible. Model keys
+point to item model definitions (`assets/<namespace>/items/<name>.json`). Players without the
+pack see a missing texture, so use `model` only with a server resource pack.
 
 ## Integrations
 

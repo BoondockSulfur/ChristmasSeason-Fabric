@@ -192,6 +192,7 @@ public final class WichtelManager {
         Markers.set(mob, MARK_EXPIRES, Long.toString(System.currentTimeMillis() + lifetime * 1000L));
         level.addFreshEntity(mob);
         tracker.put(mob.getUUID(), Worlds.id(level));
+        if (!isWichtel) mod.appearance().attachPassenger(mob, Appearance.Kind.ELF);
     }
 
     private int lifetimeSeconds(boolean isWichtel) {
@@ -236,6 +237,7 @@ public final class WichtelManager {
         mob.setNoAi(false);
         // Current look from the config (it may have changed since the mob spawned)
         if (isWichtel) mod.appearance().applyWichtel(mob);
+        else mod.appearance().attachPassenger(mob, Appearance.Kind.ELF);
         if ((isWichtel ? wichtel : elves).put(mob.getUUID(), Worlds.id(level)) == null) {
             mod.debug("Adopted event mob " + mob.getType().getDescriptionId() + " " + mob.getUUID());
         }

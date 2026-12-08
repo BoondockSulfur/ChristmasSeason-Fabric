@@ -128,12 +128,14 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         });
         // Event mobs that load with their chunk are adopted or removed on the next tick
         ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+            appearance.onEntityLoad(entity);
             if (!started || !(EventMobs.isEventMob(entity) || DecorationManager.isDecoration(entity))) return;
             scheduler.runSync(() -> {
                 if (entity.isAlive() && level.getEntity(entity.getUUID()) == entity) objectSync.syncEntity(level, entity);
             });
         });
         ServerEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
+            appearance.onEntityUnload(entity);
             wichtel.onUnload(entity);
             snowmen.onUnload(entity);
             decorations.onUnload(entity);
@@ -150,7 +152,9 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
         UseEntityCallback.EVENT.register((player, level, hand, entity, hit) ->
                 EventMobs.isElf(entity) ? InteractionResult.FAIL : InteractionResult.PASS);
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, blockState, blockEntity) -> {
-            if (level instanceof ServerLevel serverLevel) biomes.requestSurfaceRecheck(serverLevel, pos);
+            if (!(level instanceof ServerLevel serverLevel)) return;
+            biomes.requestSurfaceRecheck(serverLevel, pos);
+            gifts.onBroken(serverLevel, pos, blockState, blockEntity);
         });
     }
 
@@ -184,6 +188,7 @@ public final class ChristmasSeasonMod implements DedicatedServerModInitializer {
 
     private void onServerStopping(MinecraftServer server) {
         started = false;
+        appearance.stop();
         boolean wasActive = isActive();
         events.stopSchedule();
         storms.stop();

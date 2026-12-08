@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.List;
 
-/** Protects gift chests from explosions and lets the biome manager re-check opened cave biomes. */
+/** Protects gifts from explosions and lets the biome manager re-check opened cave biomes. */
 @Mixin(ServerExplosion.class)
 public abstract class ServerExplosionMixin {
 
@@ -29,6 +29,11 @@ public abstract class ServerExplosionMixin {
         // Explosions do not destroy gift chests (gifts.protectChests)
         if (mod.config().getBoolean("gifts.protectChests", true)) {
             positions.removeIf(pos -> GiftManager.isGiftChest(level.getBlockEntity(pos)));
+        }
+        // Gifts that do blow up (protection off, decoration gifts) leave no look or tracking behind
+        for (BlockPos pos : positions) {
+            var blockEntity = level.getBlockEntity(pos);
+            if (GiftManager.isGiftChest(blockEntity) || GiftManager.isDecorGift(blockEntity)) mod.gifts().onDestroyed(level, pos);
         }
         for (BlockPos pos : positions) mod.biomes().requestSurfaceRecheck(level, pos);
     }

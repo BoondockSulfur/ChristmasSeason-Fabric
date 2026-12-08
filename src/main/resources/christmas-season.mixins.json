@@ -4,10 +4,13 @@
   "compatibilityLevel": "JAVA_25",
   "server": [
     "AllayMixin",
+    "BarrelBlockEntityMixin",
     "BlockItemMixin",
     "ChestBlockEntityMixin",
     "DedicatedServerMixin",
+    "DisplayAccessor",
     "HopperBlockEntityMixin",
+    "ItemDisplayAccessor",
     "ItemEntityAccessor",
     "ItemFrameAccessor",
     "MobMixin",

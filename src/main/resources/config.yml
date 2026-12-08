@@ -117,6 +117,21 @@ gifts:
   broadcastMinIntervalSeconds: 10  # at most one spawn announcement in this time, 0 = no limit
   broadcastOnOpen: false    # announce who opened a gift first
   protectChests: true       # protect gift chests from hoppers and explosions
+  # Custom look, mode:
+  #   vanilla:       normal chest
+  #   trapped_chest: gifts are trapped chests - give them your own chest texture in the resource
+  #                  pack (entity/chest/trapped*.png). The lid still opens; normal chests stay
+  #                  as they are, but trapped chests built by players look the same.
+  #   head | model:  see wichtel.appearance in mobs.yml. Gifts then spawn as barrels hidden
+  #                  under the look (a chest lid would poke through it).
+  # scale: a head is half a block (2.02 covers the barrel), a block sized model needs 1.01.
+  # Starting values, not calibrated in game yet.
+  appearance:
+    mode: vanilla
+    headTexture: ""
+    model: ""
+    scale: 1.01
+    offsetY: 0.0
   effects:
     spawnSound: "block.bell.use"        # sound key, empty = none
     spawnParticles: true
@@ -135,6 +150,7 @@ gifts:
   #     lore: ["&7Found under the tree"]
   #     enchantments: {sharpness: 2}
   #     glow: true
+  #     model: "christmasseason:icicle"   # item_model from your resource pack
   lootTables:
     common:
       - COOKIE:8
