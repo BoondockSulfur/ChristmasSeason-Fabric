@@ -1,14 +1,15 @@
 package de.boondocksulfur.christmas.fabric.cmd;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
 import de.boondocksulfur.christmas.fabric.mob.OptOut;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
-import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.ArrayList;
@@ -31,9 +32,9 @@ public final class OptOutCommand {
         var node = dispatcher.register(Commands.literal("xmasoptout")
                 .requires(Perms.require(Perms.OPT_OUT))
                 .executes(ctx -> status(ctx, mod))
-                .then(Commands.argument("category", StringArgumentType.word())
-                        .suggests((ctx, builder) -> SuggestionContext.suggest(choices, builder))
-                        .executes(ctx -> toggle(ctx, mod, StringArgumentType.getString(ctx, "category")))));
+                .then(Commands.argument("category", StringArgument.word())
+                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> SuggestionContext.suggest(choices, builder)))
+                        .executes(ctx -> toggle(ctx, mod, StringArgument.getString(ctx, "category")))));
         dispatcher.register(Commands.literal("wichteloptout").requires(Perms.require(Perms.OPT_OUT)).redirect(node));
     }
 

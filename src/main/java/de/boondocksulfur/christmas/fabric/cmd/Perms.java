@@ -1,6 +1,8 @@
 package de.boondocksulfur.christmas.fabric.cmd;
 
 import me.lucko.fabric.api.permissions.v0.Permissions;
+import net.fabricmc.fabric.api.permission.v1.PermissionContext;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.world.entity.Entity;
@@ -23,8 +25,16 @@ public final class Perms {
     private Perms() {
     }
 
+    /**
+     * Command requirement. Command nodes only accept checks the command tree can describe,
+     * so the check is wrapped in a Fabric permission predicate; without a command source it
+     * falls back to the operator level.
+     */
     public static Predicate<CommandSourceStack> require(Node node) {
-        return Permissions.require(node.name(), node.fallback());
+        return PermissionPredicates.custom(context -> {
+            CommandSourceStack source = context.get(PermissionContext.COMMAND_SOURCE_STACK);
+            return source != null ? check(source, node) : context.permissionLevel().isEqualOrHigherThan(node.fallback());
+        }, node.fallback() == PermissionLevel.ALL);
     }
 
     public static boolean check(CommandSourceStack source, Node node) {

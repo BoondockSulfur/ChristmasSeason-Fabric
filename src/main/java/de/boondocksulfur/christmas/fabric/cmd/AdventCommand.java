@@ -1,11 +1,11 @@
 package de.boondocksulfur.christmas.fabric.cmd;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
-import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.function.BiConsumer;
@@ -21,8 +21,8 @@ public final class AdventCommand {
                 .requires(Perms.require(Perms.ADVENT))
                 .executes(ctx -> run(ctx, mod, (m, p) -> m.advent().claim(p, 0)))
                 .then(Commands.literal("status").executes(ctx -> run(ctx, mod, (m, p) -> m.advent().sendStatus(p))))
-                .then(Commands.argument("day", IntegerArgumentType.integer(1, 31))
-                        .executes(ctx -> run(ctx, mod, (m, p) -> m.advent().claim(p, IntegerArgumentType.getInteger(ctx, "day"))))));
+                .then(Commands.argument("day", IntegerArgument.integer(1, 31))
+                        .executes(ctx -> run(ctx, mod, (m, p) -> m.advent().claim(p, IntegerArgument.getInteger(ctx, "day"))))));
         for (String alias : new String[]{"adventskalender", "xmasadvent"}) {
             dispatcher.register(Commands.literal(alias).requires(Perms.require(Perms.ADVENT))
                     .executes(ctx -> run(ctx, mod, (m, p) -> m.advent().claim(p, 0)))

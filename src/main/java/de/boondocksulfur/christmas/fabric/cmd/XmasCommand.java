@@ -1,24 +1,25 @@
 package de.boondocksulfur.christmas.fabric.cmd;
 
-import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
-import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
-import de.boondocksulfur.christmas.fabric.EventController;
 import de.boondocksulfur.christmas.fabric.biome.BiomeCompare;
 import de.boondocksulfur.christmas.fabric.biome.BiomeRules;
 import de.boondocksulfur.christmas.fabric.biome.BiomeSnowManager;
+import de.boondocksulfur.christmas.fabric.ChristmasSeasonMod;
+import de.boondocksulfur.christmas.fabric.EventController;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
 import de.boondocksulfur.christmas.fabric.util.LegacyText;
 import de.boondocksulfur.christmas.fabric.util.Worlds;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.DimensionArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
@@ -38,18 +39,17 @@ import java.util.Map;
 /** {@code /xmas} admin command. */
 public final class XmasCommand {
 
-    private static final SuggestionProvider<CommandSourceStack> BIOMES = (ctx, builder) ->
-            SuggestionContext.suggestResource(ctx.getSource().getServer().registryAccess()
-                    .lookupOrThrow(Registries.BIOME).keySet(), builder);
+    private static final SuggestionProvider<CommandSourceStack> BIOMES = SuggestionProviders.serverOnly((server, ctx, builder) ->
+            SuggestionContext.suggestResource(server.registryAccess().lookupOrThrow(Registries.BIOME).keySet(), builder));
 
     private XmasCommand() {
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher, ChristmasSeasonMod mod) {
-        SuggestionProvider<CommandSourceStack> backupIds = (ctx, builder) ->
-                SuggestionContext.suggest(mod.backups().listAll().keySet(), builder);
-        SuggestionProvider<CommandSourceStack> features = (ctx, builder) ->
-                SuggestionContext.suggest(EventController.FEATURES.keySet(), builder);
+        SuggestionProvider<CommandSourceStack> backupIds = SuggestionProviders.serverOnly((server, ctx, builder) ->
+                SuggestionContext.suggest(mod.backups().listAll().keySet(), builder));
+        SuggestionProvider<CommandSourceStack> features = SuggestionProviders.serverOnly((server, ctx, builder) ->
+                SuggestionContext.suggest(EventController.FEATURES.keySet(), builder));
 
         dispatcher.register(Commands.literal("xmas")
                 .requires(Perms.require(Perms.ADMIN))
@@ -70,13 +70,13 @@ public final class XmasCommand {
                         })))
                 .then(Commands.literal("stats")
                         .executes(ctx -> stats(ctx, mod, null))
-                        .then(Commands.argument("player", StringArgumentType.word())
-                                .executes(ctx -> stats(ctx, mod, StringArgumentType.getString(ctx, "player")))))
+                        .then(Commands.argument("player", StringArgument.word())
+                                .executes(ctx -> stats(ctx, mod, StringArgument.getString(ctx, "player")))))
                 .then(biome(mod, backupIds))
                 .then(backup(mod, backupIds))
                 .then(Commands.literal("feature")
                         .executes(ctx -> featureList(ctx, mod))
-                        .then(Commands.argument("name", StringArgumentType.word()).suggests(features)
+                        .then(Commands.argument("name", StringArgument.word()).suggests(features)
                                 .executes(ctx -> featureStatus(ctx, mod))
                                 .then(Commands.literal("on").executes(ctx -> featureSet(ctx, mod, true)))
                                 .then(Commands.literal("off").executes(ctx -> featureSet(ctx, mod, false))))));
@@ -204,8 +204,8 @@ public final class XmasCommand {
                         send(ctx, mod, "command.storm.status", stateText(mod, mod.storms().isStorming()))))
                 .then(Commands.literal("pulse")
                         .executes(ctx -> pulse(ctx, mod, 5))
-                        .then(Commands.argument("seconds", IntegerArgumentType.integer(1))
-                                .executes(ctx -> pulse(ctx, mod, IntegerArgumentType.getInteger(ctx, "seconds")))));
+                        .then(Commands.argument("seconds", IntegerArgument.integer(1))
+                                .executes(ctx -> pulse(ctx, mod, IntegerArgument.getInteger(ctx, "seconds")))));
     }
 
     private static String stateText(ChristmasSeasonMod mod, boolean on) {
@@ -230,19 +230,19 @@ public final class XmasCommand {
                         .executes(ctx -> send(ctx, mod, "command.biome.set.usage"))
                         .then(Commands.argument("biome", IdentifierArgument.id()).suggests(BIOMES)
                                 .executes(ctx -> biomeSet(ctx, mod, 0))
-                                .then(Commands.argument("radius", IntegerArgumentType.integer(0))
-                                        .executes(ctx -> biomeSet(ctx, mod, IntegerArgumentType.getInteger(ctx, "radius"))))))
+                                .then(Commands.argument("radius", IntegerArgument.integer(0))
+                                        .executes(ctx -> biomeSet(ctx, mod, IntegerArgument.getInteger(ctx, "radius"))))))
                 .then(Commands.literal("info").executes(ctx -> biomeInfo(ctx, mod)))
                 .then(Commands.literal("status").executes(ctx -> biomeStatus(ctx, mod)))
                 .then(Commands.literal("restore").executes(ctx -> send(ctx, mod, "command.biome.restore.disabled")))
                 .then(Commands.literal("clearsnap").executes(ctx -> clearSnapshot(ctx, mod)))
                 .then(Commands.literal("compare")
                         .executes(ctx -> send(ctx, mod, "command.biome.compare.usage"))
-                        .then(Commands.argument("backup", StringArgumentType.word()).suggests(backupIds)
+                        .then(Commands.argument("backup", StringArgument.word()).suggests(backupIds)
                                 .executes(ctx -> compare(ctx, mod, false, false))))
                 .then(Commands.literal("fix-diff")
                         .executes(ctx -> send(ctx, mod, "command.biome.fix-diff.usage"))
-                        .then(Commands.argument("backup", StringArgumentType.word()).suggests(backupIds)
+                        .then(Commands.argument("backup", StringArgument.word()).suggests(backupIds)
                                 .executes(ctx -> compare(ctx, mod, true, false))
                                 .then(Commands.literal("confirm").executes(ctx -> compare(ctx, mod, true, true)))))
                 .then(Commands.literal("convert-all")
@@ -251,13 +251,13 @@ public final class XmasCommand {
                             mod.biomes().cancelConvertAll();
                             return send(ctx, mod, "command.biome.convert-all.cancelled");
                         }))
-                        .then(Commands.argument("radius", IntegerArgumentType.integer(1))
-                                .executes(ctx -> convertAll(ctx, mod, IntegerArgumentType.getInteger(ctx, "radius"), null, false))
+                        .then(Commands.argument("radius", IntegerArgument.integer(1))
+                                .executes(ctx -> convertAll(ctx, mod, IntegerArgument.getInteger(ctx, "radius"), null, false))
                                 .then(Commands.argument("world", DimensionArgument.dimension())
-                                        .executes(ctx -> convertAll(ctx, mod, IntegerArgumentType.getInteger(ctx, "radius"),
+                                        .executes(ctx -> convertAll(ctx, mod, IntegerArgument.getInteger(ctx, "radius"),
                                                 DimensionArgument.getDimension(ctx, "world"), false))
                                         .then(Commands.literal("confirm")
-                                                .executes(ctx -> convertAll(ctx, mod, IntegerArgumentType.getInteger(ctx, "radius"),
+                                                .executes(ctx -> convertAll(ctx, mod, IntegerArgument.getInteger(ctx, "radius"),
                                                         DimensionArgument.getDimension(ctx, "world"), true))))));
     }
 
@@ -325,7 +325,7 @@ public final class XmasCommand {
     }
 
     private static int compare(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod, boolean fix, boolean confirmed) {
-        String id = StringArgumentType.getString(ctx, "backup");
+        String id = StringArgument.getString(ctx, "backup");
         Path backup = mod.backups().resolve(id);
         if (backup == null) return send(ctx, mod, "log.backup.invalid-id");
         if (fix && !confirmed) {
@@ -416,7 +416,7 @@ public final class XmasCommand {
                 }))
                 .then(Commands.literal("restore")
                         .executes(ctx -> send(ctx, mod, "log.backup.restore-usage"))
-                        .then(Commands.argument("id", StringArgumentType.word()).suggests(backupIds)
+                        .then(Commands.argument("id", StringArgument.word()).suggests(backupIds)
                                 .executes(ctx -> backupRestore(ctx, mod, false))
                                 .then(Commands.literal("confirm").executes(ctx -> backupRestore(ctx, mod, true)))))
                 .then(Commands.literal("clear")
@@ -445,7 +445,7 @@ public final class XmasCommand {
     }
 
     private static int backupRestore(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod, boolean confirmed) {
-        String id = StringArgumentType.getString(ctx, "id");
+        String id = StringArgument.getString(ctx, "id");
         if (mod.isActive()) return send(ctx, mod, "command.backup.blocked-active");
         Path backup = mod.backups().resolve(id);
         if (backup == null) return send(ctx, mod, "log.backup.invalid-id");
@@ -472,13 +472,13 @@ public final class XmasCommand {
     }
 
     private static int featureStatus(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod) {
-        String feature = StringArgumentType.getString(ctx, "name").toLowerCase(Locale.ROOT);
+        String feature = StringArgument.getString(ctx, "name").toLowerCase(Locale.ROOT);
         if (!EventController.FEATURES.containsKey(feature)) return send(ctx, mod, "command.feature.unknown", feature);
         return send(ctx, mod, mod.events().isFeatureEnabled(feature) ? "command.feature.status-on" : "command.feature.status-off", feature);
     }
 
     private static int featureSet(CommandContext<CommandSourceStack> ctx, ChristmasSeasonMod mod, boolean enabled) {
-        String feature = StringArgumentType.getString(ctx, "name").toLowerCase(Locale.ROOT);
+        String feature = StringArgument.getString(ctx, "name").toLowerCase(Locale.ROOT);
         if (!EventController.FEATURES.containsKey(feature)) return send(ctx, mod, "command.feature.unknown", feature);
         if (rejectWhileRestoring(ctx, mod)) return 0;
         try {
