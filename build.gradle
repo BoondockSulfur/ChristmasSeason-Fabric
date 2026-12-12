@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-version = project.mod_version
+version = "${project.mod_version}+${project.minecraft_version}"
 group = project.maven_group
 
 base {
@@ -87,10 +87,12 @@ jar {
 }
 
 processResources {
-    inputs.property 'version', project.version
-    inputs.property 'sqliteVersion', project.sqlite_version
+    def modVersion = project.version
+    def sqliteVersion = project.sqlite_version
+    inputs.property 'version', modVersion
+    inputs.property 'sqliteVersion', sqliteVersion
     filesMatching('fabric.mod.json') {
-        expand 'version': project.version, 'sqliteVersion': project.sqlite_version
+        expand 'version': modVersion, 'sqliteVersion': sqliteVersion
     }
 }
 

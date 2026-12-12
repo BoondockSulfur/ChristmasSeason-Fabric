@@ -8,7 +8,7 @@ import de.boondocksulfur.christmas.fabric.mob.OptOut;
 import de.boondocksulfur.christmas.fabric.util.LanguageManager;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.ArrayList;
@@ -32,7 +32,7 @@ public final class OptOutCommand {
                 .requires(Perms.require(Perms.OPT_OUT))
                 .executes(ctx -> status(ctx, mod))
                 .then(Commands.argument("category", StringArgumentType.word())
-                        .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(choices, builder))
+                        .suggests((ctx, builder) -> SuggestionContext.suggest(choices, builder))
                         .executes(ctx -> toggle(ctx, mod, StringArgumentType.getString(ctx, "category")))));
         dispatcher.register(Commands.literal("wichteloptout").requires(Perms.require(Perms.OPT_OUT)).redirect(node));
     }

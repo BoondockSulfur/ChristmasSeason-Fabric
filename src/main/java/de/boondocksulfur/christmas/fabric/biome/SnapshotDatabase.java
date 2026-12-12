@@ -16,7 +16,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPInputStream;
@@ -28,14 +30,22 @@ import java.util.zip.GZIPOutputStream;
  * <p>All public methods are synchronised: snapshots are written on the server thread while
  * status queries and the startup check may read from worker threads.
  *
- * <p>Snapshot payload (GZIP), the same {@code 0x41} format as the Paper plugin:
- * {@code [0x41] [layers:2] [yStart:2] [yStep:1] [snowMask:32] [iceMask:32]}, then per layer
- * 16 cells (x-major, 4x4 columns each) as {@code [len:1][utf8 namespaced biome key]}.
+ * <p>Snapshot payload (GZIP), header {@code [format:1] [layers:2] [yStart:2] [yStep:1]
+ * [snowMask:32] [iceMask:32]}, then:
+ * <ul>
+ *   <li>{@code 0x42} block snapshot (written since Minecraft 26.4): {@code [paletteSize:2]},
+ *       the palette as {@code [len:1][utf8 namespaced biome key]} entries, then per layer 256
+ *       palette indices (x-major), one byte each, or two bytes if the palette has more than
+ *       256 entries.</li>
+ *   <li>{@code 0x41} cell snapshot (Minecraft up to 26.3, same format as the Paper plugin;
+ *       read only): per layer 16 cells (x-major, 4x4 columns each) as
+ *       {@code [len:1][utf8 namespaced biome key]}.</li>
+ * </ul>
  */
 public final class SnapshotDatabase {
 
     private static final int FORMAT_CELLS_MASKS = 0x41;
-    private static final int CELLS_PER_LAYER = 16;
+    private static final int FORMAT_BLOCKS_MASKS = 0x42;
     /** Longest biome key accepted; anything longer means the stream is misaligned. */
     private static final int MAX_KEY_LENGTH = 200;
 
@@ -172,13 +182,7 @@ public final class SnapshotDatabase {
         byte[] data = loadBlob(world, x, z);
         if (data == null) return null;
         try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(data))) {
-            byte[] h = in.readNBytes(6);
-            if (h.length < 6 || (h[0] & 0xFF) != FORMAT_CELLS_MASKS || (h[5] & 0xFF) == 0) {
-                throw new SQLException("Corrupt snapshot header");
-            }
-            int layers = ((h[1] & 0xFF) << 8) | (h[2] & 0xFF);
-            int yStart = (short) (((h[3] & 0xFF) << 8) | (h[4] & 0xFF));
-            return new Snapshot.Layout(yStart, h[5] & 0xFF, layers);
+            return readHeader(in);
         } catch (IOException e) {
             throw new SQLException("Unreadable snapshot header: " + e.getMessage(), e);
         }
@@ -378,10 +382,11 @@ public final class SnapshotDatabase {
 
     static byte[] encode(Snapshot snapshot) {
         if (snapshot.layers() == 0) throw new IllegalArgumentException("snapshot without layers");
+        Snapshot.Layout layout = snapshot.layout();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (GZIPOutputStream out = new GZIPOutputStream(bytes)) {
             int layers = snapshot.layers();
-            out.write(FORMAT_CELLS_MASKS);
+            out.write(layout.blockPrecise() ? FORMAT_BLOCKS_MASKS : FORMAT_CELLS_MASKS);
             out.write((layers >> 8) & 0xFF);
             out.write(layers & 0xFF);
             out.write((snapshot.yStart() >> 8) & 0xFF);
@@ -389,15 +394,20 @@ public final class SnapshotDatabase {
             out.write(snapshot.yStep() & 0xFF);
             out.write(mask(snapshot.snowMask()));
             out.write(mask(snapshot.iceMask()));
-            for (String[] layer : snapshot.cells()) {
-                for (int cell = 0; cell < CELLS_PER_LAYER; cell++) {
-                    byte[] key = layer[cell].getBytes(StandardCharsets.UTF_8);
-                    if (key.length == 0 || key.length > MAX_KEY_LENGTH) {
-                        throw new IllegalStateException("Invalid biome key: " + layer[cell]);
-                    }
-                    out.write(key.length);
-                    out.write(key);
+            String[] palette = snapshot.palette();
+            if (layout.blockPrecise()) {
+                if (palette.length == 0 || palette.length > 0xFFFF) throw new IllegalStateException("Invalid palette size " + palette.length);
+                out.write((palette.length >> 8) & 0xFF);
+                out.write(palette.length & 0xFF);
+                for (String key : palette) writeKey(out, key);
+                boolean wide = palette.length > 256;
+                for (short index : snapshot.biomes()) {
+                    if ((index & 0xFFFF) >= palette.length) throw new IllegalStateException("Palette index out of range");
+                    if (wide) out.write((index >> 8) & 0xFF);
+                    out.write(index & 0xFF);
                 }
+            } else {
+                for (short index : snapshot.biomes()) writeKey(out, palette[index & 0xFFFF]);
             }
         } catch (IOException e) {
             throw new IllegalStateException(e);
@@ -405,35 +415,70 @@ public final class SnapshotDatabase {
         return bytes.toByteArray();
     }
 
+    private static void writeKey(GZIPOutputStream out, String value) throws IOException {
+        byte[] key = value.getBytes(StandardCharsets.UTF_8);
+        if (key.length == 0 || key.length > MAX_KEY_LENGTH) throw new IllegalStateException("Invalid biome key: " + value);
+        out.write(key.length);
+        out.write(key);
+    }
+
+    private static String readKey(InputStream in) throws IOException, SQLException {
+        int length = in.read();
+        if (length <= 0 || length > MAX_KEY_LENGTH) throw new SQLException("Corrupt snapshot - invalid key length " + length);
+        byte[] key = in.readNBytes(length);
+        if (key.length != length) throw new SQLException("Corrupt snapshot - truncated biome key");
+        return new String(key, StandardCharsets.UTF_8);
+    }
+
+    private static Snapshot.Layout readHeader(InputStream in) throws IOException, SQLException {
+        byte[] h = in.readNBytes(6);
+        if (h.length < 6) throw new SQLException("Corrupt snapshot - unexpected end of header");
+        int format = h[0] & 0xFF;
+        if (format != FORMAT_CELLS_MASKS && format != FORMAT_BLOCKS_MASKS) {
+            throw new SQLException("Unsupported snapshot format 0x" + Integer.toHexString(format));
+        }
+        int layers = ((h[1] & 0xFF) << 8) | (h[2] & 0xFF);
+        int yStart = (short) (((h[3] & 0xFF) << 8) | (h[4] & 0xFF));
+        int yStep = h[5] & 0xFF;
+        if (yStep == 0 || layers == 0) throw new SQLException("Corrupt snapshot - invalid layout");
+        return new Snapshot.Layout(yStart, yStep, layers, format == FORMAT_BLOCKS_MASKS);
+    }
+
     static Snapshot decode(byte[] data) throws SQLException {
         try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(data))) {
-            byte[] h = in.readNBytes(6);
-            if (h.length < 6) throw new SQLException("Corrupt snapshot - unexpected end of header");
-            if ((h[0] & 0xFF) != FORMAT_CELLS_MASKS) {
-                throw new SQLException("Unsupported snapshot format 0x" + Integer.toHexString(h[0] & 0xFF));
-            }
-            int layers = ((h[1] & 0xFF) << 8) | (h[2] & 0xFF);
-            int yStart = (short) (((h[3] & 0xFF) << 8) | (h[4] & 0xFF));
-            int yStep = h[5] & 0xFF;
-            if (yStep == 0) throw new SQLException("Corrupt snapshot - invalid yStep");
+            Snapshot.Layout layout = readHeader(in);
             byte[] snow = in.readNBytes(Snapshot.MASK_BYTES);
             byte[] ice = in.readNBytes(Snapshot.MASK_BYTES);
             if (snow.length != Snapshot.MASK_BYTES || ice.length != Snapshot.MASK_BYTES) {
                 throw new SQLException("Corrupt snapshot - unexpected end of surface masks");
             }
-            String[][] cells = new String[layers][CELLS_PER_LAYER];
-            for (int layer = 0; layer < layers; layer++) {
-                for (int cell = 0; cell < CELLS_PER_LAYER; cell++) {
-                    int length = in.read();
-                    if (length <= 0 || length > MAX_KEY_LENGTH) {
-                        throw new SQLException("Corrupt snapshot - invalid key length " + length);
-                    }
-                    byte[] key = in.readNBytes(length);
-                    if (key.length != length) throw new SQLException("Corrupt snapshot - truncated biome key");
-                    cells[layer][cell] = new String(key, StandardCharsets.UTF_8);
+            if (layout.blockPrecise()) {
+                byte[] p = in.readNBytes(2);
+                if (p.length != 2) throw new SQLException("Corrupt snapshot - unexpected end of palette");
+                int size = ((p[0] & 0xFF) << 8) | (p[1] & 0xFF);
+                if (size == 0) throw new SQLException("Corrupt snapshot - empty palette");
+                String[] palette = new String[size];
+                for (int i = 0; i < size; i++) palette[i] = readKey(in);
+                int count = layout.layers() * Snapshot.COLUMNS;
+                boolean wide = size > 256;
+                byte[] raw = in.readNBytes(wide ? count * 2 : count);
+                if (raw.length != (wide ? count * 2 : count)) throw new SQLException("Corrupt snapshot - truncated biome data");
+                short[] biomes = new short[count];
+                for (int i = 0; i < count; i++) {
+                    int index = wide ? ((raw[2 * i] & 0xFF) << 8) | (raw[2 * i + 1] & 0xFF) : raw[i] & 0xFF;
+                    if (index >= size) throw new SQLException("Corrupt snapshot - palette index out of range");
+                    biomes[i] = (short) index;
                 }
+                return new Snapshot(palette, biomes, layout, snow, ice);
             }
-            return new Snapshot(cells, yStart, yStep, snow, ice);
+            int count = layout.layers() * Snapshot.CELLS;
+            Map<String, Short> indices = new LinkedHashMap<>();
+            short[] biomes = new short[count];
+            for (int i = 0; i < count; i++) {
+                String key = readKey(in);
+                biomes[i] = indices.computeIfAbsent(key, k -> (short) indices.size());
+            }
+            return new Snapshot(indices.keySet().toArray(new String[0]), biomes, layout, snow, ice);
         } catch (IOException e) {
             throw new SQLException("Unreadable snapshot: " + e.getMessage(), e);
         }

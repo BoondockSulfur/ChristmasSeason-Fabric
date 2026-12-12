@@ -83,7 +83,7 @@ command:
       identical: "&7Identical: &a{0} &7({1}%)"
       differences: "&7Different: &c{0}"
       top-header: "&7Top 5 chunks with differences:"
-      top-entry: "&7  {0}. &fChunk[{1}, {2}] &7- &c{3} &7cells"
+      top-entry-blocks: "&7  {0}. &fChunk[{1}, {2}] &7- &c{3} &7blocks"
       fix-hint: "&eFix: &f/xmas biome fix-diff {0}"
       footer: "&6═══════════════════════════"
 

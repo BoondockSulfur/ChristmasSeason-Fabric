@@ -32,7 +32,6 @@ biome:
   # Applies to newly converted chunks; existing snapshots keep the range they were taken with.
   changeMinY: 50
   changeMaxY: 200
-  verticalStep: 4           # Y distance between stored layers; 4 = every biome cell (recommended)
 
   # SQLite snapshot of the original biomes (config/christmas-season/biome-snapshot.db).
   # false = no automatic restore on /xmas off!

@@ -16,9 +16,9 @@ import de.boondocksulfur.christmas.fabric.util.LegacyText;
 import de.boondocksulfur.christmas.fabric.util.Worlds;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.DimensionArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
@@ -39,7 +39,7 @@ import java.util.Map;
 public final class XmasCommand {
 
     private static final SuggestionProvider<CommandSourceStack> BIOMES = (ctx, builder) ->
-            SharedSuggestionProvider.suggestResource(ctx.getSource().registryAccess()
+            SuggestionContext.suggestResource(ctx.getSource().getServer().registryAccess()
                     .lookupOrThrow(Registries.BIOME).keySet(), builder);
 
     private XmasCommand() {
@@ -47,9 +47,9 @@ public final class XmasCommand {
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher, ChristmasSeasonMod mod) {
         SuggestionProvider<CommandSourceStack> backupIds = (ctx, builder) ->
-                SharedSuggestionProvider.suggest(mod.backups().listAll().keySet(), builder);
+                SuggestionContext.suggest(mod.backups().listAll().keySet(), builder);
         SuggestionProvider<CommandSourceStack> features = (ctx, builder) ->
-                SharedSuggestionProvider.suggest(EventController.FEATURES.keySet(), builder);
+                SuggestionContext.suggest(EventController.FEATURES.keySet(), builder);
 
         dispatcher.register(Commands.literal("xmas")
                 .requires(Perms.require(Perms.ADMIN))
@@ -356,7 +356,7 @@ public final class XmasCommand {
                 lang.send(source, "command.biome.compare.top-header");
                 for (int i = 0; i < Math.min(5, result.differences().size()); i++) {
                     BiomeCompare.ChunkDifference d = result.differences().get(i);
-                    lang.send(source, "command.biome.compare.top-entry", i + 1, d.x(), d.z(), d.cells());
+                    lang.send(source, "command.biome.compare.top-entry-blocks", i + 1, d.x(), d.z(), d.blocks());
                 }
                 lang.send(source, "command.biome.compare.fix-hint", id);
             }

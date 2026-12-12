@@ -31,9 +31,9 @@ Server-side only: players join with a vanilla client, no client mod or resource 
 
 | | Version |
 |---|---|
-| Minecraft | 26.3 |
+| Minecraft | 26.4 |
 | Fabric Loader | 0.19.3 or newer (or Quilt Loader) |
-| Fabric API | any version for 26.3 |
+| Fabric API | any version for 26.4 |
 | Java | 25 |
 
 SQLite, SnakeYAML, fabric-permissions-api, Common Protection API and Text Placeholder API are

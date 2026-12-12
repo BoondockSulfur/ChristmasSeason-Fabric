@@ -42,8 +42,8 @@ public final class BiomeCompare {
         return fixRunning;
     }
 
-    /** Differing cells of one chunk. */
-    public record ChunkDifference(String world, int x, int z, int cells) {
+    /** Blocks of one chunk whose biome differs. */
+    public record ChunkDifference(String world, int x, int z, int blocks) {
     }
 
     /**
@@ -116,12 +116,12 @@ public final class BiomeCompare {
                         return false;
                     }
                     if (snapshot == null) return true;
-                    int cells = mod.biomes().countDifferences(chunk, snapshot);
-                    if (cells == 0) {
+                    int blocks = mod.biomes().countDifferences(chunk, snapshot);
+                    if (blocks == 0) {
                         counts[0]++;
                         return true;
                     }
-                    differences.add(new ChunkDifference(c.world(), c.x(), c.z(), cells));
+                    differences.add(new ChunkDifference(c.world(), c.x(), c.z(), blocks));
                     if (fix) {
                         mod.biomes().applySnapshot(level, chunk, snapshot);
                         counts[1]++;
@@ -141,7 +141,7 @@ public final class BiomeCompare {
 
             @Override
             public void complete(ChunkRunner.Result result) {
-                differences.sort(Comparator.comparingInt(ChunkDifference::cells).reversed());
+                differences.sort(Comparator.comparingInt(ChunkDifference::blocks).reversed());
                 if (fix) lang.logInfo("log.compare.fix-complete", counts[1]);
                 else lang.logInfo("log.compare.complete", result.total(), counts[0], differences.size());
                 boolean ok = !chunks.isEmpty() || missingWorlds.isEmpty();

@@ -1,6 +1,7 @@
 package de.boondocksulfur.christmas.fabric.util;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.LightLayer;
@@ -44,8 +45,8 @@ public final class SpawnUtil {
      */
     public static BlockPos findSurface(ServerLevel level, int x, int z) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z) - 1, z);
-        while (pos.getY() > level.getMinY() && !isGoodGround(level.getBlockState(pos))) pos.move(0, -1, 0);
-        if (!isGoodGround(level.getBlockState(pos))) return null;
+        while (pos.getY() > level.getMinY() && !isGoodGround(level, pos)) pos.move(0, -1, 0);
+        if (!isGoodGround(level, pos)) return null;
         pos.move(0, 1, 0);
         int maxY = level.getMaxY() - 1;
         while ((!isFree(level.getBlockState(pos)) || !level.getBlockState(pos.above()).isAir()) && pos.getY() < maxY) {
@@ -62,10 +63,11 @@ public final class SpawnUtil {
     private static boolean isSafe(ServerLevel level, BlockPos pos, BlockPos center, boolean noWater) {
         if (pos.getY() > center.getY() + MAX_HEIGHT_ABOVE_CENTER) return false;
         if (!isFree(level.getBlockState(pos)) || !level.getBlockState(pos.above()).isAir()) return false;
-        if (!isGoodGround(level.getBlockState(pos.below()))) return false;
+        if (!isGoodGround(level, pos.below())) return false;
         int solidSides = 0;
-        for (BlockPos side : new BlockPos[]{pos.east(), pos.west(), pos.south(), pos.north()}) {
-            if (level.getBlockState(side).isSolid()) solidSides++;
+        for (Direction direction : Direction.Plane.HORIZONTAL) {
+            BlockPos side = pos.relative(direction);
+            if (level.getBlockState(side).isFaceSturdy(level, side, direction.getOpposite())) solidSides++;
         }
         if (solidSides >= 3) return false;
         if (noWater && hasLiquidNearby(level, pos, 3)) return false;
@@ -91,8 +93,9 @@ public final class SpawnUtil {
         return state.isAir() || state.is(Blocks.SNOW);
     }
 
-    private static boolean isGoodGround(BlockState state) {
-        if (!state.isSolid() || !state.getFluidState().isEmpty()) return false;
+    private static boolean isGoodGround(ServerLevel level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        if (!state.isFaceSturdy(level, pos, Direction.UP) || !state.getFluidState().isEmpty()) return false;
         if (state.is(Blocks.CACTUS) || state.is(Blocks.FIRE) || state.is(Blocks.MAGMA_BLOCK) || state.is(Blocks.POWDER_SNOW)) {
             return false;
         }

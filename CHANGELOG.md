@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.0+26.4] - 2026-12-12
+
+### Changed
+- **Minecraft 26.4:** build for 26.4 (Fabric API 0.169.3, fabric-permissions-api 0.7.2); 26.3 stays on 2.8.0.
+- **Block-precise biomes:** snapshots, conversion and restore work per block, as Minecraft 26.4 stores biomes; snapshots taken with 26.3 are still restored.
+- `biome.verticalStep` is no longer used.
+
 ## [2.8.0] - 2026-12-08
 
 ### Added

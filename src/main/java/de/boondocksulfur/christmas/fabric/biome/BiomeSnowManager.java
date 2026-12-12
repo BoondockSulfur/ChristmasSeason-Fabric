@@ -7,7 +7,7 @@ import de.boondocksulfur.christmas.fabric.util.TaskScheduler;
 import de.boondocksulfur.christmas.fabric.util.Worlds;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
-import net.minecraft.core.QuartPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
 
 import java.nio.file.Files;
@@ -52,13 +53,13 @@ import static net.minecraft.world.level.block.Blocks.WATER;
  * into per-player pending sets every interval and works off {@code perTickBudget} chunks per
  * interval, spread over its ticks, nearest first, players in turn.
  *
- * <p>Biomes are stored in 4x4x4 cells; a chunk is rewritten with one
- * {@link ChunkAccess#fillBiomesFromNoise} call and clients receive only a biome packet.
+ * <p>Minecraft stores a biome per block; only the sections with changed blocks are rewritten
+ * ({@link LevelChunkSection#fillBiome}) and clients receive only a biome packet.
  */
 public final class BiomeSnowManager {
 
-    /** Biome cell size in blocks. */
-    private static final int CELL = 4;
+    /** Smallest height of the changed Y range. */
+    private static final int MIN_RANGE_HEIGHT = 4;
     /** Clean-up looks this many blocks beyond the changed Y range (biome blur at the range border). */
     private static final int CLEANUP_MARGIN = 8;
     private static final int DEFAULT_MIN_CHANGE_Y = 50;
@@ -70,8 +71,8 @@ public final class BiomeSnowManager {
     private static final int PENDING_RANGE_MARGIN = 2;
     private static final int MAX_MISSED = 20000;
     private static final long RECHECK_DELAY_TICKS = 40L;
-    /** Cave biome cells reaching this close below the surface are converted like surface cells. */
-    private static final int CAVE_SURFACE_MARGIN = CELL;
+    /** Cave biome blocks this close below the surface are converted like surface blocks. */
+    private static final int CAVE_SURFACE_MARGIN = 4;
     private static final int ADAPTIVE_INTERVAL_TICKS = 40;
     /** Strip of neighbour chunks that biome blur can reach. */
     private static final int STRIP = 4;
@@ -518,32 +519,31 @@ public final class BiomeSnowManager {
             for (int[] s : QUICK_SAMPLES) {
                 int surface = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, s[0], s[1]);
                 int y = Math.max(range[0], Math.min(surface, range[1] - 1));
-                if (chunk.getNoiseBiome(QuartPos.fromBlock(bx + s[0]), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + s[1])).is(biomeKey)) {
-                    matching++;
-                }
+                if (chunk.getBiome(bx + s[0], y, bz + s[1]).is(biomeKey)) matching++;
             }
             if (matching == QUICK_SAMPLES.length) return false;
         }
 
-        Map<Long, Holder<Biome>> changes = new HashMap<>();
-        for (int cx = 0; cx < 16; cx += CELL) {
-            for (int cz = 0; cz < 16; cz += CELL) {
-                int qx = QuartPos.fromBlock(bx + cx), qz = QuartPos.fromBlock(bz + cz);
-                int caveFloor = Integer.MIN_VALUE;
-                for (int layer = 0; layer < layout.layers(); layer++) {
-                    int y = layout.yStart() + layer * layout.yStep();
-                    if (y < range[0] || y >= range[1]) continue;
-                    int qy = QuartPos.fromBlock(y);
-                    Holder<Biome> current = chunk.getNoiseBiome(qx, qy, qz);
-                    if (current.is(biomeKey) || isExcludedBiome(current)) continue;
-                    boolean allowed;
-                    if (BiomeRules.isCave(current)) {
-                        if (caveFloor == Integer.MIN_VALUE) caveFloor = caveFloorY(chunk, cx, cz);
-                        allowed = QuartPos.toBlock(qy) + CELL - 1 >= caveFloor;
-                    } else {
-                        allowed = BiomeRules.isAllowedToChange(current);
+        // One decision per distinct biome: 0 = keep, 1 = change, 2 = cave (change near the surface)
+        Map<Holder<Biome>, Integer> decisions = new HashMap<>();
+        int[] caveFloor = null;
+        BiomeChanges changes = new BiomeChanges(chunk);
+        for (int y = range[0]; y < range[1]; y++) {
+            if (!layout.covers(y)) continue;
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    Holder<Biome> current = chunk.getBiome(bx + x, y, bz + z);
+                    int decision = decisions.computeIfAbsent(current, h -> {
+                        if (h.is(biomeKey) || isExcludedBiome(h)) return 0;
+                        if (BiomeRules.isCave(h)) return 2;
+                        return BiomeRules.isAllowedToChange(h) ? 1 : 0;
+                    });
+                    if (decision == 0) continue;
+                    if (decision == 2) {
+                        if (caveFloor == null) caveFloor = caveFloors(chunk);
+                        if (y < caveFloor[(x << 4) | z]) continue;
                     }
-                    if (allowed) changes.put(cellKey(qx, qy, qz), biome);
+                    changes.set(x, y, z, biome);
                 }
             }
         }
@@ -555,31 +555,79 @@ public final class BiomeSnowManager {
         return !excludedBiomes.isEmpty() && biome.unwrapKey().map(excludedBiomes::contains).orElse(false);
     }
 
-    /** Rewrites the given cells; all other cells keep their biome. */
-    private static boolean writeBiomes(ChunkAccess chunk, Map<Long, Holder<Biome>> changes) {
-        if (changes.isEmpty()) return false;
-        chunk.fillBiomesFromNoise((qx, qy, qz) -> {
-            Holder<Biome> changed = changes.get(cellKey(qx, qy, qz));
+    /**
+     * Changed biomes of one chunk, per section, indexed like the section's own container
+     * ({@code y << 8 | z << 4 | x}).
+     */
+    private static final class BiomeChanges {
+        private final ChunkAccess chunk;
+        private final Holder<Biome>[][] sections;
+        private boolean empty = true;
+
+        @SuppressWarnings("unchecked")
+        BiomeChanges(ChunkAccess chunk) {
+            this.chunk = chunk;
+            this.sections = new Holder[chunk.getSectionsCount()][];
+        }
+
+        /** @param x chunk-local x, {@code y} absolute, {@code z} chunk-local z */
+        void set(int x, int y, int z, Holder<Biome> biome) {
+            int index = chunk.getSectionIndex(y);
+            if (index < 0 || index >= sections.length) return;
+            Holder<Biome>[] section = sections[index];
+            if (section == null) {
+                @SuppressWarnings("unchecked")
+                Holder<Biome>[] created = new Holder[4096];
+                section = sections[index] = created;
+            }
+            section[((y & 15) << 8) | ((z & 15) << 4) | (x & 15)] = biome;
+            empty = false;
+        }
+    }
+
+    /** Rewrites the sections with changes; all other blocks keep their biome. */
+    private static boolean writeBiomes(ChunkAccess chunk, BiomeChanges changes) {
+        if (changes.empty) return false;
+        int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        for (int i = 0; i < changes.sections.length; i++) {
+            Holder<Biome>[] changed = changes.sections[i];
+            if (changed == null) continue;
+            LevelChunkSection section = chunk.getSection(i);
+            int by = SectionPos.sectionToBlockCoord(chunk.getMinSectionY() + i);
             // The section being rebuilt still answers reads with its old biomes
-            return changed != null ? changed : chunk.getNoiseBiome(qx, qy, qz);
-        });
+            section.fillBiome((x, y, z) -> {
+                Holder<Biome> biome = changed[((y & 15) << 8) | ((z & 15) << 4) | (x & 15)];
+                return biome != null ? biome : section.getBiome(x & 15, y & 15, z & 15);
+            }, bx, by, bz);
+        }
         chunk.markUnsaved();
         return true;
     }
 
-    private static long cellKey(int qx, int qy, int qz) {
-        return ((long) (qx & 0x3FFFFF) << 42) | ((long) (qy & 0xFFFFF) << 22) | (qz & 0x3FFFFF);
-    }
-
-    /** Lowest Y a cave cell must reach to count as surface: lowest terrain of its 4x4 columns minus the margin. */
-    private static int caveFloorY(ChunkAccess chunk, int cellX, int cellZ) {
-        int lowest = Integer.MAX_VALUE;
-        for (int dx = 0; dx < CELL; dx++) {
-            for (int dz = 0; dz < CELL; dz++) {
-                lowest = Math.min(lowest, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, cellX + dx, cellZ + dz));
+    /**
+     * Lowest Y per column ({@code x << 4 | z}) a cave biome block must reach to count as surface:
+     * lowest terrain of the column and its neighbours inside the chunk, minus the margin.
+     */
+    private static int[] caveFloors(ChunkAccess chunk) {
+        int[] height = new int[256];
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                height[(x << 4) | z] = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
             }
         }
-        return lowest - CAVE_SURFACE_MARGIN;
+        int[] floor = new int[256];
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                int lowest = Integer.MAX_VALUE;
+                for (int nx = Math.max(0, x - 1); nx <= Math.min(15, x + 1); nx++) {
+                    for (int nz = Math.max(0, z - 1); nz <= Math.min(15, z + 1); nz++) {
+                        lowest = Math.min(lowest, height[(nx << 4) | nz]);
+                    }
+                }
+                floor[(x << 4) | z] = lowest - CAVE_SURFACE_MARGIN;
+            }
+        }
+        return floor;
     }
 
     /** Sends the new biomes to players that have the chunk loaded. */
@@ -609,7 +657,7 @@ public final class BiomeSnowManager {
                 // Only inside the range the snapshot covers, so the restore finds these blocks again
                 if (y < range[0] || y >= range[1]) continue;
                 // Columns of an excluded biome stay as they are
-                if (isExcludedBiome(chunk.getNoiseBiome(QuartPos.fromBlock(bx + x), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + z)))) continue;
+                if (isExcludedBiome(chunk.getBiome(bx + x, y, bz + z))) continue;
                 pos.set(bx + x, y, bz + z);
                 BlockState top = chunk.getBlockState(pos);
                 if (top.is(WATER)) {
@@ -634,28 +682,23 @@ public final class BiomeSnowManager {
     /** Lowest Y whose biome is changed (config, clamped to the world). */
     public int minChangeY(ServerLevel level) {
         int value = config().getInt("biome.changeMinY", DEFAULT_MIN_CHANGE_Y);
-        return Math.max(level.getMinY(), Math.min(value, level.getMaxY() + 1 - CELL));
+        return Math.max(level.getMinY(), Math.min(value, level.getMaxY() + 1 - MIN_RANGE_HEIGHT));
     }
 
     /** Exclusive upper Y bound of biome changes (config, clamped to the world). */
     public int maxChangeY(ServerLevel level) {
         int value = config().getInt("biome.changeMaxY", DEFAULT_MAX_CHANGE_Y);
-        return Math.max(minChangeY(level) + CELL, Math.min(value, level.getMaxY() + 1));
+        return Math.max(minChangeY(level) + MIN_RANGE_HEIGHT, Math.min(value, level.getMaxY() + 1));
     }
 
-    /** Y layout the current config would snapshot for this world. */
+    /** Y layout the current config would snapshot for this world: every block height of the range. */
     private Snapshot.Layout configLayout(ServerLevel level) {
-        int minY = minChangeY(level);
-        int maxY = maxChangeY(level);
-        // Stored as one byte in the snapshot header
-        int step = Math.max(1, Math.min(64, config().getInt("biome.verticalStep", CELL)));
-        int layers = (Math.min(maxY, level.getMaxY()) - minY) / step + 1;
-        return new Snapshot.Layout(minY, step, Math.max(1, layers));
+        return Snapshot.Layout.blocks(minChangeY(level), Math.min(maxChangeY(level), level.getMaxY()));
     }
 
     /**
      * Y range that may be converted: the configured range limited to the layers the chunk's
-     * snapshot covers, so a config change never converts cells the restore could not reset.
+     * snapshot covers, so a config change never converts blocks the restore could not reset.
      *
      * @return {fromY, toYExclusive}, or {@code null} if the ranges do not overlap
      */
@@ -690,13 +733,18 @@ public final class BiomeSnowManager {
 
             Snapshot.Layout layout = configLayout(level);
             int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
-            String[][] cells = new String[layout.layers()][16];
+            Map<Holder<Biome>, Short> indices = new HashMap<>();
+            List<String> palette = new ArrayList<>();
+            short[] biomes = new short[layout.layers() * Snapshot.COLUMNS];
             for (int layer = 0; layer < layout.layers(); layer++) {
-                int qy = QuartPos.fromBlock(layout.yStart() + layer * layout.yStep());
-                for (int cx = 0; cx < 16; cx += CELL) {
-                    for (int cz = 0; cz < 16; cz += CELL) {
-                        Holder<Biome> biome = chunk.getNoiseBiome(QuartPos.fromBlock(bx + cx), qy, QuartPos.fromBlock(bz + cz));
-                        cells[layer][Snapshot.cell(cx, cz)] = BiomeRules.key(biome);
+                int y = layout.yStart() + layer;
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        Holder<Biome> biome = chunk.getBiome(bx + x, y, bz + z);
+                        biomes[layer * Snapshot.COLUMNS + ((x << 4) | z)] = indices.computeIfAbsent(biome, h -> {
+                            palette.add(BiomeRules.key(h));
+                            return (short) (palette.size() - 1);
+                        });
                     }
                 }
             }
@@ -707,7 +755,7 @@ public final class BiomeSnowManager {
             byte[][] masks = surfaceMasks(level, chunk);
             replaceSpillStrips(database, key, null, masks, borderMasks(database, key.world, key.x, key.z));
 
-            database.saveChunk(key.world, key.x, key.z, new Snapshot(cells, layout.yStart(), layout.yStep(), masks[0], masks[1]));
+            database.saveChunk(key.world, key.x, key.z, new Snapshot(palette.toArray(new String[0]), biomes, layout, masks[0], masks[1]));
             knownLayouts.put(key, layout);
             // Only on the first conversion: later visits could already see snow that spilled over
             recordNeighbourMasks(database, level, key);
@@ -883,10 +931,9 @@ public final class BiomeSnowManager {
     public void requestSurfaceRecheck(ServerLevel level, BlockPos pos) {
         if (!isConversionAllowed() || !isSnowWorld(level)) return;
         int y = pos.getY();
-        if (y < minChangeY(level) - CELL || y >= maxChangeY(level)) return;
-        int qx = QuartPos.fromBlock(pos.getX()), qz = QuartPos.fromBlock(pos.getZ());
-        if (!BiomeRules.isCave(level.getNoiseBiome(qx, QuartPos.fromBlock(y), qz))
-                && !BiomeRules.isCave(level.getNoiseBiome(qx, QuartPos.fromBlock(y - CELL), qz))) {
+        if (y < minChangeY(level) - CAVE_SURFACE_MARGIN || y >= maxChangeY(level)) return;
+        if (!BiomeRules.isCave(level.getBiome(pos.getX(), y, pos.getZ()))
+                && !BiomeRules.isCave(level.getBiome(pos.getX(), y - CAVE_SURFACE_MARGIN, pos.getZ()))) {
             return;
         }
         ChunkKey key = new ChunkKey(Worlds.id(level), pos.getX() >> 4, pos.getZ() >> 4);
@@ -1109,18 +1156,19 @@ public final class BiomeSnowManager {
         }
     }
 
-    /** Writes the original biomes back, using the layout stored in the snapshot. */
+    /** Writes the original biomes back into every block the snapshot covers that differs now. */
     private void restoreChunkBiomes(ServerLevel level, ChunkAccess chunk, Snapshot snapshot) {
         int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        Snapshot.Layout layout = snapshot.layout();
         Map<String, Holder<Biome>> resolved = new HashMap<>();
-        Map<Long, Holder<Biome>> changes = new HashMap<>();
-        for (int layer = 0; layer < snapshot.layers(); layer++) {
-            int qy = QuartPos.fromBlock(snapshot.yStart() + layer * snapshot.yStep());
-            for (int cx = 0; cx < 16; cx += CELL) {
-                for (int cz = 0; cz < 16; cz += CELL) {
-                    String key = snapshot.cells()[layer][Snapshot.cell(cx, cz)];
+        BiomeChanges changes = new BiomeChanges(chunk);
+        for (int y = layout.minCoveredY(); y < layout.maxCoveredY(); y++) {
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    String key = snapshot.originalAt(x, y, z);
+                    if (key == null) continue;
                     Holder<Biome> biome = resolved.computeIfAbsent(key, k -> resolveStored(level, k));
-                    changes.putIfAbsent(cellKey(QuartPos.fromBlock(bx + cx), qy, QuartPos.fromBlock(bz + cz)), biome);
+                    if (!chunk.getBiome(bx + x, y, bz + z).equals(biome)) changes.set(x, y, z, biome);
                 }
             }
         }
@@ -1204,7 +1252,7 @@ public final class BiomeSnowManager {
         if (db == null || !mod.isActive() || !isSnowWorld(level)) return;
         int y = pos.getY();
         if (y < minChangeY(level) - CLEANUP_MARGIN || y > maxChangeY(level) + CLEANUP_MARGIN) return;
-        Holder<Biome> biome = level.getNoiseBiome(QuartPos.fromBlock(pos.getX()), QuartPos.fromBlock(y), QuartPos.fromBlock(pos.getZ()));
+        Holder<Biome> biome = level.getBiome(pos);
         String key = BiomeRules.key(biome);
         if (!biome.is(targetKey) && (ice ? BiomeRules.isNaturallyIcy(key) : BiomeRules.isNaturallySnowy(key))) return;
         formedBlocks.record(Worlds.id(level), pos.getX(), y, pos.getZ(), ice);
@@ -1256,7 +1304,7 @@ public final class BiomeSnowManager {
                 original = snapshot.biomeAt(x, z, Math.max(snapshot.yStart(), Math.min(y, snapshot.yEnd() - snapshot.yStep())));
             }
             if (original == null) {
-                original = BiomeRules.key(chunk.getNoiseBiome(QuartPos.fromBlock(bx + x), QuartPos.fromBlock(y), QuartPos.fromBlock(bz + z)));
+                original = BiomeRules.key(chunk.getBiome(bx + x, y, bz + z));
             }
             pos.set(bx + x, y, bz + z);
             BlockState state = chunk.getBlockState(pos);
@@ -1327,8 +1375,7 @@ public final class BiomeSnowManager {
                         if (Snapshot.isBitSet(placed, x, z)) continue;
                         int top = snowSurfaceY(neighbour, x, z);
                         if (top < minY || top > maxY) continue;
-                        String current = BiomeRules.key(neighbour.getNoiseBiome(
-                                QuartPos.fromBlock(bx + x), QuartPos.fromBlock(top), QuartPos.fromBlock(bz + z)));
+                        String current = BiomeRules.key(neighbour.getBiome(bx + x, top, bz + z));
                         boolean hadSnow = before != null && Snapshot.isBitSet(before[0], x, z);
                         boolean hadIce = before != null && Snapshot.isBitSet(before[1], x, z);
                         pos.set(bx + x, top, bz + z);
@@ -1414,8 +1461,7 @@ public final class BiomeSnowManager {
     public ColumnInfo inspect(ServerLevel level, BlockPos pos) {
         int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
         ChunkKey key = new ChunkKey(Worlds.id(level), cx, cz);
-        String current = BiomeRules.key(level.getNoiseBiome(QuartPos.fromBlock(pos.getX()),
-                QuartPos.fromBlock(pos.getY()), QuartPos.fromBlock(pos.getZ())));
+        String current = BiomeRules.key(level.getBiome(pos));
         String original = null;
         boolean hasSnapshot = false;
         SnapshotDatabase database = db;
@@ -1510,16 +1556,19 @@ public final class BiomeSnowManager {
         refreshBiomes(level, chunk);
     }
 
-    /** Number of 4x4x4 cells whose current biome differs from {@code snapshot}. */
+    /** Number of blocks whose current biome differs from {@code snapshot}. */
     public int countDifferences(LevelChunk chunk, Snapshot snapshot) {
         int bx = chunk.getPos().getMinBlockX(), bz = chunk.getPos().getMinBlockZ();
+        Snapshot.Layout layout = snapshot.layout();
+        Map<Holder<Biome>, String> keys = new HashMap<>();
         int differences = 0;
-        for (int layer = 0; layer < snapshot.layers(); layer++) {
-            int qy = QuartPos.fromBlock(snapshot.yStart() + layer * snapshot.yStep());
-            for (int cx = 0; cx < 16; cx += CELL) {
-                for (int cz = 0; cz < 16; cz += CELL) {
-                    String current = BiomeRules.key(chunk.getNoiseBiome(QuartPos.fromBlock(bx + cx), qy, QuartPos.fromBlock(bz + cz)));
-                    if (!current.equals(snapshot.cells()[layer][Snapshot.cell(cx, cz)])) differences++;
+        for (int y = layout.minCoveredY(); y < layout.maxCoveredY(); y++) {
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    String original = snapshot.originalAt(x, y, z);
+                    if (original == null) continue;
+                    String current = keys.computeIfAbsent(chunk.getBiome(bx + x, y, bz + z), BiomeRules::key);
+                    if (!current.equals(original)) differences++;
                 }
             }
         }
