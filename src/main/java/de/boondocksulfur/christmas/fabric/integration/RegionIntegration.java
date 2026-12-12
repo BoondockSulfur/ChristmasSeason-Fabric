@@ -53,11 +53,11 @@ public final class RegionIntegration {
     public boolean isChunkClaimed(ServerLevel level, int chunkX, int chunkZ) {
         if (!enabled()) return false;
         AABB box = new AABB(chunkX << 4, level.getMinY(), chunkZ << 4, (chunkX << 4) + 16, level.getMaxY() + 1, (chunkZ << 4) + 16);
-        return safe(() -> CommonProtection.isAreaProtected(level, box)) || (opac && OpacBridge.isChunkClaimed(level, chunkX, chunkZ));
+        return safe(() -> CommonProtection.isAreaProtected(level, box)) || (opac && safe(() -> OpacBridge.isChunkClaimed(level, chunkX, chunkZ)));
     }
 
     private boolean isClaimed(ServerLevel level, BlockPos pos) {
-        return safe(() -> CommonProtection.isProtected(level, pos)) || (opac && OpacBridge.isClaimed(level, pos));
+        return safe(() -> CommonProtection.isProtected(level, pos)) || (opac && safe(() -> OpacBridge.isClaimed(level, pos)));
     }
 
     /** A failing protection mod must not break the event; the position then counts as protected. */
